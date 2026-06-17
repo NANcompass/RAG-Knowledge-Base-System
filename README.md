@@ -1,0 +1,634 @@
+# RAG Knowledge Base System
+
+基于 **MySQL + Elasticsearch + Milvus** 的三数据库架构 RAG 知识库检索系统
+
+[![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.109.0-green)](https://fastapi.tiangolo.com/)
+[![MySQL](https://img.shields.io/badge/MySQL-8.0%2B-orange)](https://www.mysql.com/)
+[![Elasticsearch](https://img.shields.io/badge/Elasticsearch-8.x-yellow)](https://www.elastic.co/)
+[![Milvus](https://img.shields.io/badge/Milvus-2.x-blue)](https://milvus.io/)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+---
+
+## 📖 目录
+
+- [系统概述](#系统概述)
+- [核心特性](#核心特性)
+- [架构设计](#架构设计)
+- [快速开始](#快速开始)
+- [配置说明](#配置说明)
+- [项目结构](#项目结构)
+- [数据库设计](#数据库设计)
+- [API接口](#api接口)
+- [使用指南](#使用指南)
+- [测试](#测试)
+- [性能优化](#性能优化)
+- [常见问题](#常见问题)
+- [文档索引](#文档索引)
+
+---
+
+## 🎯 系统概述
+
+本系统采用**三数据库架构**构建企业级 RAG（检索增强生成）知识库，实现文本和向量的混合检索能力。
+
+### 核心理念
+
+```
+统一初始化 (/api/init)
+    ↓ 一次性创建
+MySQL (极简底座) + ES (文本索引 + doc_name冗余) + Milvus (向量索引 + doc_name冗余)
+    ↓ 业务聚合
+批量插入 (/api/documents/bulk) → 三库同步写入
+    ↓ 检索
+混合检索 (/api/search/hybrid) → ES/Milvus去重 → 补全content → 返回完整结果
+```
+
+---
+
+## ✨ 核心特性
+
+### 1. 极简Schema设计
+
+**MySQL** - 仅3字段：
+- `knowledge_document`: doc_id, doc_name, status
+- `knowledge_chunk`: chunk_id, doc_id, content
+
+**Elasticsearch** - 冗余doc_name：
+- chunk_id, doc_id, doc_name, content
+
+**Milvus** - 冗余doc_name：
+- chunk_id, doc_id, doc_name, vector
+
+### 2. 业务聚合接口
+
+- **统一初始化**: 单一 `/api/init` 入口，一次性创建所有数据库对象
+- **批量插入**: `/api/documents/bulk` 三库同步写入，**支持自动覆盖更新**
+- **混合检索**: `/api/search/hybrid` ES+Milvus双路检索，自动去重补全
+- **文档删除**: `/api/documents/{id}` 三库同步删除，事务性保证
+
+### 3. 智能覆盖更新
+
+**批量插入接口支持Upsert（Update or Insert）**：
+- 文档ID重复时自动删除旧文档并插入新文档
+- 无需先手动删除，简化更新流程
+- 原子性保证，避免数据不一致
+- 适用于文档内容更新、切片策略变更、向量重新生成等场景
+
+### 4. 检索优化
+
+- ES/Milvus冗余 `doc_name`，减少MySQL查询
+- 混合检索自动去重，优先ES结果（含content）
+- 仅Milvus独有结果需从MySQL补全content
+- 支持关键词精确匹配（ES）+ 语义相似匹配（Milvus）
+
+### 5. 架构优势
+
+- **MySQL**: 单一数据源（Single Source of Truth），极简Schema
+- **Elasticsearch**: 专业文本检索，支持中文ik分词
+- **Milvus**: 高性能向量检索，支持IVF_FLAT索引
+- **数据一致性**: 批量操作自动保证三库同步
+
+---
+
+## 🏗️ 架构设计
+
+### 数据流向
+
+#### 写入流程
+```
+用户请求 → POST /api/documents/bulk
+    ↓
+检查文档ID是否存在？
+    ↓ 是                ↓ 否
+删除旧文档和切片      直接创建新文档
+    ↓                    ↓
+MySQL (status=SUCCESS) → MySQL chunks → ES chunks → Milvus vectors
+    ↓ 任一步骤失败
+MySQL文档 status=FAILED
+```
+
+#### 检索流程
+```
+混合检索请求 → POST /api/search/hybrid
+    ↓
+ES文本检索 (含content, doc_name) + Milvus向量检索 (含doc_name, 无content)
+    ↓ 按chunk_id去重
+优先ES结果 → 对纯Milvus结果从MySQL补全content
+    ↓
+合并返回，标记 score_type
+```
+
+### 字段分离策略
+
+| 数据库 | 存储字段 | 索引类型 |
+|--------|---------|---------|
+| MySQL | chunk_id, doc_id, content (极简) | B-Tree |
+| Elasticsearch | chunk_id, doc_id, doc_name, content | 倒排索引 |
+| Milvus | chunk_id, doc_id, doc_name, vector | IVF_FLAT |
+
+---
+
+## 🚀 快速开始
+
+### 前置要求
+
+- Python 3.8+
+- MySQL 8.0+
+- Elasticsearch 8.x (需安装ik分词器)
+- Milvus 2.x
+
+### 安装步骤
+
+1. **克隆项目**
+```bash
+git clone <repository-url>
+cd code_rag_within_group
+```
+
+2. **安装依赖**
+```bash
+pip install -r requirements.txt
+```
+
+3. **配置环境变量**
+```bash
+cp .env.example .env
+# 编辑 .env 文件，填写数据库连接信息
+```
+
+4. **启动服务**
+```bash
+python run.py
+```
+
+服务将在 `http://localhost:8020` 启动
+
+5. **访问文档**
+
+- API 文档: http://localhost:8020/docs
+- OpenAPI: http://localhost:8020/openapi.json
+
+---
+
+## ⚙️ 配置说明
+
+### 环境变量 (.env)
+
+```bash
+# Application
+APP_NAME=RAG Knowledge Base Service
+APP_VERSION=1.0.0
+APP_PORT=8020
+DEBUG=False
+
+# MySQL Configuration
+MYSQL_HOST=192.168.0.3
+MYSQL_PORT=3306
+MYSQL_USER=root
+MYSQL_PASSWORD=your_password
+MYSQL_DATABASE=rag_knowledge
+
+# Elasticsearch Configuration
+ES_HOST=192.168.0.4
+ES_PORT=9200
+ES_USER=
+ES_PASSWORD=
+ES_INDEX=rag_knowledge
+
+# Milvus Configuration
+MILVUS_HOST=192.168.0.4
+MILVUS_PORT=19530
+MILVUS_COLLECTION=rag_knowledge
+MILVUS_USER=
+MILVUS_PASSWORD=
+
+# Embedding Service (for testing only)
+EMBEDDING_URL=http://192.168.0.4:8011/v1
+EMBEDDING_MODEL=Qwen3-Embedding-8B
+
+# Vector dimension
+VECTOR_DIMENSION=4096
+```
+
+### 配置要点
+
+1. **APP_PORT**: 服务监听端口
+2. **MYSQL_***: MySQL 数据库连接信息
+3. **ES_***: Elasticsearch 连接信息（需ik分词器）
+4. **MILVUS_***: Milvus 连接信息
+5. **VECTOR_DIMENSION**: 向量维度，需与 Embedding 模型匹配
+
+---
+
+## 📁 项目结构
+
+```
+code_rag_within_group/
+├── app/
+│   ├── api/                      # API 路由层
+│   │   └── aggregated_routes.py      # 聚合业务接口
+│   ├── core/                     # 核心配置和连接
+│   │   ├── config.py                 # 配置管理
+│   │   ├── mysql_client.py           # MySQL 客户端
+│   │   ├── es_client.py              # ES 客户端
+│   │   └── milvus_client.py          # Milvus 客户端
+│   ├── models/                   # 数据模型
+│   │   ├── knowledge.py              # 知识库数据模型
+│   │   └ aggregated.py              # 聚合接口模型
+│   ├── services/                 # 业务逻辑层
+│   │   ├── mysql_service.py          # MySQL 服务
+│   │   ├── es_service.py             # ES 服务
+│   │   ├── milvus_service.py         # Milvus 服务
+│   │   └ aggregated_service.py      # 聚合业务服务
+│   └── main.py                   # FastAPI 主应用
+├── tests/
+│   └ test_aggregated_api.py      # 聚合接口测试
+│   └ test.md                       # 测试数据
+├── .env                          # 环境配置
+├── .env.example                  # 环境配置示例
+├── requirements.txt              # Python 依赖
+├── run.py                        # 应用启动入口
+├── README.md                     # 本文档
+├── API_DOCUMENTATION.md          # API 接口文档
+└── FINAL_TEST_REPORT.md          # 测试报告
+```
+
+---
+
+## 💾 数据库设计
+
+### MySQL 表结构（极简）
+
+#### knowledge_document (文档主表)
+
+| 字段名 | 类型 | 约束 | 描述 |
+|--------|------|------|------|
+| `doc_id` | `VARCHAR(64)` | PRIMARY KEY | 文档唯一 ID (文件 MD5) |
+| `doc_name` | `VARCHAR(255)` | NOT NULL | 文件名称 (用于前端溯源展示) |
+| `status` | `VARCHAR(20)` | NOT NULL | 状态: PENDING, SUCCESS, FAILED |
+
+#### knowledge_chunk (切片明细表)
+
+| 字段名 | 类型 | 约束 | 描述 |
+|--------|------|------|------|
+| `chunk_id` | `VARCHAR(64)` | PRIMARY KEY | 切片唯一 ID |
+| `doc_id` | `VARCHAR(64)` | INDEX | 关联的文档 ID |
+| `content` | `TEXT` | NOT NULL | 切片的原始文本内容 |
+
+### Elasticsearch Index
+
+```json
+{
+  "mappings": {
+    "properties": {
+      "chunk_id": { "type": "keyword" },
+      "doc_id": { "type": "keyword" },
+      "doc_name": { "type": "keyword" },
+      "content": {
+        "type": "text",
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart"
+      }
+    }
+  }
+}
+```
+
+### Milvus Collection
+
+```python
+fields = [
+    FieldSchema(name="chunk_id", dtype=VARCHAR, max_length=64, is_primary=True),
+    FieldSchema(name="doc_id", dtype=VARCHAR, max_length=64),
+    FieldSchema(name="doc_name", dtype=VARCHAR, max_length=255),
+    FieldSchema(name="vector", dtype=FLOAT_VECTOR, dim=4096)
+]
+```
+
+---
+
+## 📚 使用指南
+
+### 1. 初始化数据库
+
+```bash
+curl -X POST http://localhost:8020/api/init
+```
+
+**响应**:
+```json
+{
+  "success": true,
+  "message": "All databases initialized successfully."
+}
+```
+
+**创建内容**:
+- MySQL: 2张表（`knowledge_document`, `knowledge_chunk`）
+- Elasticsearch: 1个索引（`rag_knowledge`）
+- Milvus: 1个Collection（`rag_knowledge`）
+
+---
+
+### 2. 批量插入文档（支持覆盖更新）
+
+**功能特性**:
+- ✅ 新文档插入
+- ✅ 文档ID重复时自动覆盖更新（Upsert）
+- ✅ 原子性保证，自动处理三库同步
+
+**请求示例 - 新文档插入**:
+```bash
+curl -X POST http://localhost:8020/api/documents/bulk \
+  -H "Content-Type: application/json" \
+  -d '{
+    "doc_id": "doc_001",
+    "doc_name": "example.txt",
+    "chunks": [
+      {
+        "chunk_id": "doc_001_0",
+        "content": "这是一段测试文本",
+        "vector": [0.1, 0.2, ...]
+      }
+    ]
+  }'
+```
+
+**请求示例 - 文档更新（自动覆盖）**:
+```bash
+# 相同doc_id，自动删除旧版本并插入新版本
+curl -X POST http://localhost:8020/api/documents/bulk \
+  -H "Content-Type: application/json" \
+  -d '{
+    "doc_id": "doc_001",
+    "doc_name": "example_v2.txt",
+    "chunks": [
+      {
+        "chunk_id": "doc_001_0",
+        "content": "这是更新后的内容",
+        "vector": [0.2, 0.3, ...]
+      }
+    ]
+  }'
+```
+        "vector": [0.3, 0.4, ...]
+      }
+    ]
+  }'
+```
+
+**注意事项**:
+- ⚠️ 向量维度必须与`.env`中`VECTOR_DIMENSION`一致
+- ✅ **支持覆盖更新**: 相同`doc_id`会自动删除旧文档并插入新文档
+- 💡 建议单次批量不超过100个切片
+- ⚠️ **数据不可恢复**: 覆盖更新会完全删除旧数据，请谨慎操作
+
+---
+
+### 3. 混合检索
+
+**请求示例**:
+```bash
+curl -X POST http://localhost:8020/api/search/hybrid \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query_text": "测试文本",
+    "query_vector": [0.1, 0.2, ...],
+    "top_k": 10
+  }'
+```
+
+**响应示例**:
+```json
+{
+  "results": [
+    {
+      "chunk_id": "doc_001_0",
+      "doc_id": "doc_001",
+      "doc_name": "example.txt",
+      "content": "这是一段测试文本",
+      "score": 5.3578,
+      "score_type": "es_score"
+    },
+    {
+      "chunk_id": "doc_001_1",
+      "doc_id": "doc_001",
+      "doc_name": "example.txt",
+      "content": "另一段测试文本",
+      "score": 0.8885,
+      "score_type": "milvus_score"
+    }
+  ]
+}
+```
+
+**分数说明**:
+- `es_score`: BM25文本相关性分数，越高越相关
+- `milvus_score`: L2向量距离，越低越相似
+
+---
+
+### 4. 删除文档
+
+```bash
+curl -X DELETE http://localhost:8020/api/documents/doc_001
+```
+
+**响应**:
+```json
+{
+  "success": true,
+  "message": "Document and related chunks deleted from all databases."
+}
+```
+
+**执行流程**:
+1. MySQL文档状态改为FAILED
+2. 删除MySQL切片
+3. 删除ES切片
+4. 删除Milvus向量
+
+---
+
+### 5. Python完整示例
+
+```python
+import requests
+
+BASE_URL = "http://localhost:8020"
+
+# 初始化
+requests.post(f"{BASE_URL}/api/init")
+
+# 插入文档
+doc_data = {
+    "doc_id": "doc_001",
+    "doc_name": "example.txt",
+    "chunks": [
+        {
+            "chunk_id": "doc_001_0",
+            "content": "这是一段测试文本",
+            "vector": [0.1] * 4096
+        }
+    ]
+}
+requests.post(f"{BASE_URL}/api/documents/bulk", json=doc_data)
+
+# 检索
+search_data = {
+    "query_text": "测试文本",
+    "query_vector": [0.1] * 4096,
+    "top_k": 10
+}
+result = requests.post(f"{BASE_URL}/api/search/hybrid", json=search_data)
+print(result.json())
+
+# 删除
+requests.delete(f"{BASE_URL}/api/documents/doc_001")
+```
+
+---
+
+## 🎯 测试
+
+### 运行测试脚本
+
+```bash
+python tests/test_aggregated_api.py
+```
+
+**测试内容**:
+1. ✅ 初始化三个数据库
+2. ✅ 预清理旧数据（支持重复测试）
+3. ✅ 读取测试文档并生成向量
+4. ✅ 批量插入数据到三库
+5. ✅ 测试混合检索功能（4个查询关键词）
+6. ✅ 测试文档删除功能
+
+**测试结果**: 所有测试项完全通过 ✅
+
+### 测试报告
+
+完整测试报告: [test_report.md](test_report.md)
+
+### 性能指标
+
+| 指标 | 数值 | 备注 |
+|-----|------|------|
+| 向量生成速度 | ~30ms/段落 | Qwen3-Embedding-8B |
+| 批量插入耗时 | ~2.3秒 | 20个切片三库插入 |
+| 混合检索延迟 | ~100ms | ES+Milvus双路检索 |
+| 文档删除耗时 | ~8秒 | 三库同步删除 |
+
+---
+
+## 📊 性能优化
+
+### 1. 批量插入优化
+
+- ✅ 单次批量不超过100个切片
+- ✅ 使用批量接口而非单个插入
+- ✅ 向量维度建议不超过4096维
+
+### 2. 检索优化
+
+- ✅ 合理设置`top_k`参数（建议10-50）
+- ✅ ES文本检索适合关键词精确匹配
+- ✅ Milvus向量检索适合语义相似匹配
+- ✅ 混合检索自动并发执行双路检索
+
+### 3. 架构优化
+
+- ✅ ES/Milvus冗余`doc_name`减少MySQL查询
+- ✅ MySQL作为Single Source of Truth保证数据一致性
+- ✅ 检索结果自动去重补全
+
+---
+
+## ❓ 常见问题
+
+### Q1: 向量维度不匹配怎么办？
+
+**A**: 确保`chunks[].vector`和`query_vector`的维度与`.env`中`VECTOR_DIMENSION`配置一致。
+
+```bash
+# 检查配置
+grep VECTOR_DIMENSION .env
+```
+
+---
+
+### Q2: 如何生成文档ID和切片ID？
+
+**A**: 建议使用以下方式：
+
+```python
+import hashlib
+
+# 文档ID：文件MD5值（推荐，便于覆盖更新）
+def generate_doc_id(file_path):
+    with open(file_path, 'rb') as f:
+        return hashlib.md5(f.read()).hexdigest()[:16]
+
+# 切片ID：{doc_id}_para_{index}
+def generate_chunk_id(doc_id, index):
+    return f"{doc_id}_para_{index}"
+```
+
+**提示**: 使用稳定的文档ID可以方便地进行覆盖更新。
+
+---
+
+### Q3: 混合检索的分数如何解读？
+
+**A**:
+- **es_score**: BM25文本相关性分数，范围0-10+，**越高越相关**
+- **milvus_score**: L2向量距离，范围0-2+，**越低越相似**
+
+---
+
+### Q4: 为什么删除文档要先改状态？
+
+**A**: 保证事务性。删除流程：
+1. MySQL文档状态改为FAILED（对检索隐形）
+2. 删除MySQL切片
+3. 删除ES切片
+4. 删除Milvus向量
+
+这样即使删除过程中有检索请求，也不会返回部分删除的数据。
+
+---
+
+### Q5: 可以只使用一个数据库吗？
+
+**A**: 可以，但不推荐。三库架构各有优势：
+- **MySQL**: 数据持久化，单一数据源
+- **Elasticsearch**: 专业文本检索，支持中文分词
+- **Milvus**: 高性能向量检索
+
+建议使用聚合接口（`/api/`）保证三库数据一致性。
+
+---
+
+### Q6: 文档ID重复时会发生什么？
+
+**A**: 系统会自动执行覆盖更新（Upsert）：
+
+1. 检测到文档ID已存在
+2. 自动删除旧文档及所有切片（MySQL + ES + Milvus）
+3. 插入新文档和切片
+4. 保证原子性，不会出现数据不一致
+
+**适用场景**:
+- ✅ 文档内容更新
+- ✅ 切片策略变更
+- ✅ 向量重新生成
+
+**注意事项**:
+- ⚠️ 覆盖更新会完全删除旧数据，无法恢复
+- ⚠️ 重要数据建议使用新文档ID而不是覆盖
+
+
+

@@ -1,0 +1,132 @@
+"""
+聚合数据模型 - 业务层接口模型
+"""
+from pydantic import BaseModel, Field
+from typing import List, Dict, Any, Optional
+
+
+# ==================== 请求模型 ====================
+
+class BulkInsertRequest(BaseModel):
+    """批量插入请求 - 文档+切片"""
+    doc_id: str = Field(..., description="文档唯一ID (建议使用文件MD5)")
+    doc_name: str = Field(..., description="文档名称")
+    chunks: List[Dict[str, Any]] = Field(..., description="切片列表")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "doc_id": "doc_01",
+                "doc_name": "手册.txt",
+                "chunks": [
+                    {
+                        "chunk_id": "doc_01_0",
+                        "content": "第一段文本内容",
+                        "vector": [0.012, -0.345, 0.891]
+                    }
+                ]
+            }
+        }
+
+
+class HybridSearchRequest(BaseModel):
+    """混合检索请求"""
+    query_text: str = Field(..., description="文本检索关键词")
+    query_vector: List[float] = Field(..., description="向量检索的查询向量")
+    top_k: int = Field(default=10, description="每种检索返回数量")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "query_text": "检索关键词",
+                "query_vector": [0.012, -0.345, 0.891],
+                "top_k": 10
+            }
+        }
+
+
+# ==================== 响应模型 ====================
+
+class BulkInsertResponse(BaseModel):
+    """批量插入响应"""
+    success: bool = Field(..., description="成功状态")
+    message: str = Field(..., description="响应消息")
+
+
+class SearchResultItem(BaseModel):
+    """检索结果项"""
+    chunk_id: str = Field(..., description="切片ID")
+    doc_id: str = Field(..., description="文档ID")
+    doc_name: str = Field(..., description="文档名称")
+    content: str = Field(..., description="文本内容")
+    score: float = Field(..., description="检索分数")
+    score_type: str = Field(..., description="分数类型: es_score 或 milvus_score")
+
+
+class HybridSearchResponse(BaseModel):
+    """混合检索响应"""
+    results: List[SearchResultItem] = Field(..., description="检索结果列表")
+
+
+class DeleteResponse(BaseModel):
+    """删除响应"""
+    success: bool = Field(..., description="成功状态")
+    message: str = Field(..., description="响应消息")
+
+
+class InitResponse(BaseModel):
+    """初始化响应"""
+    success: bool = Field(..., description="成功状态")
+    message: str = Field(..., description="响应消息")
+
+
+# ==================== 底层原子接口模型 ====================
+
+class MySQLChunkItem(BaseModel):
+    """MySQL切片项"""
+    chunk_id: str
+    doc_id: str
+    content: str
+
+
+class MySQLBulkRequest(BaseModel):
+    """MySQL批量插入请求"""
+    chunks: List[MySQLChunkItem]
+
+
+class ESChunkItem(BaseModel):
+    """ES切片项"""
+    chunk_id: str
+    doc_id: str
+    doc_name: str
+    content: str
+
+
+class ESBulkRequest(BaseModel):
+    """ES批量插入请求"""
+    chunks: List[ESChunkItem]
+
+
+class ESSearchRequest(BaseModel):
+    """ES检索请求"""
+    query: str
+    top_k: int = 10
+
+
+class MilvusChunkItem(BaseModel):
+    """Milvus切片项"""
+    chunk_id: str
+    doc_id: str
+    doc_name: str
+    vector: List[float]
+
+
+class MilvusBulkRequest(BaseModel):
+    """Milvus批量插入请求"""
+    chunks: List[MilvusChunkItem]
+
+
+class MilvusSearchRequest(BaseModel):
+    """Milvus检索请求"""
+    vector: List[float]
+    top_k: int = 10

@@ -1,0 +1,16 @@
+fastapi==0.109.0
+uvicorn==0.27.0
+elasticsearch==8.12.0
+pymilvus==2.3.6
+python-dotenv==1.0.0
+pydantic==2.6.0
+pydantic-settings==2.1.0
+requests==2.31.0
+mysql-connector-python==8.3.0
+sqlalchemy==2.0.25
+
+# 依赖版本兼容性要求
+# setuptools<70.0 (pymilvus需要pkg_resources，该模块在setuptools 70+中移除)
+setuptools<70.0
+# marshmallow<4.0 (environs需要marshmallow的__version_info__，该属性在4.0+中移除)
+marshmallow<4.0,>=3.13
