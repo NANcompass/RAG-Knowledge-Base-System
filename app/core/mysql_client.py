@@ -297,6 +297,64 @@ class MySQLClient:
             logger.error(f"Failed to delete chunks for {doc_id} in KB {kb_id}: {e}")
             return False
 
+    def delete_knowledge_base(self, kb_id: str) -> dict:
+        """
+        Delete all documents and chunks in a knowledge base
+
+        Args:
+            kb_id: Knowledge base ID
+
+        Returns:
+            dict: {"success": bool, "deleted_doc_count": int, "deleted_chunk_count": int}
+        """
+        try:
+            with SessionLocal() as session:
+                # Count documents and chunks before deletion
+                doc_count = session.query(KnowledgeDocument).filter(
+                    KnowledgeDocument.kb_id == kb_id
+                ).count()
+                chunk_count = session.query(KnowledgeChunk).filter(
+                    KnowledgeChunk.kb_id == kb_id
+                ).count()
+
+                # Delete chunks first
+                session.query(KnowledgeChunk).filter(
+                    KnowledgeChunk.kb_id == kb_id
+                ).delete()
+
+                # Delete documents
+                session.query(KnowledgeDocument).filter(
+                    KnowledgeDocument.kb_id == kb_id
+                ).delete()
+
+                session.commit()
+                logger.info(f"Deleted knowledge base {kb_id}: {doc_count} docs, {chunk_count} chunks")
+
+                return {
+                    "success": True,
+                    "deleted_doc_count": doc_count,
+                    "deleted_chunk_count": chunk_count
+                }
+        except Exception as e:
+            logger.error(f"Failed to delete knowledge base {kb_id}: {e}")
+            return {
+                "success": False,
+                "deleted_doc_count": 0,
+                "deleted_chunk_count": 0
+            }
+
+    def get_document_ids_by_kb(self, kb_id: str) -> List[str]:
+        """Get all document IDs in a knowledge base"""
+        try:
+            with SessionLocal() as session:
+                docs = session.query(KnowledgeDocument.doc_id).filter(
+                    KnowledgeDocument.kb_id == kb_id
+                ).all()
+                return [doc[0] for doc in docs]
+        except Exception as e:
+            logger.error(f"Failed to get document IDs for KB {kb_id}: {e}")
+            return []
+
 # Global MySQL client instance
 mysql_client = None
 

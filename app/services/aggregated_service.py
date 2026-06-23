@@ -294,6 +294,99 @@ class AggregatedService:
             logger.error(f"删除文档失败: {e}")
             return {"success": False, "message": f"Delete failed: {str(e)}"}
 
+    def batch_delete_documents(self, kb_id: str, doc_ids: List[str]) -> Dict[str, Any]:
+        """
+        批量删除文档
+
+        Args:
+            kb_id: 知识库ID
+            doc_ids: 文档ID列表
+
+        Returns:
+            结果字典
+        """
+        logger.info(f"开始批量删除文档: {len(doc_ids)} 个文档，知识库: {kb_id}")
+
+        success_count = 0
+        failed_count = 0
+        failed_docs = []
+
+        for doc_id in doc_ids:
+            try:
+                result = self.delete_document(doc_id=doc_id, kb_id=kb_id)
+                if result["success"]:
+                    success_count += 1
+                else:
+                    failed_count += 1
+                    failed_docs.append(doc_id)
+            except Exception as e:
+                logger.error(f"删除文档 {doc_id} 失败: {e}")
+                failed_count += 1
+                failed_docs.append(doc_id)
+
+        logger.info(f"批量删除完成: 成功 {success_count}, 失败 {failed_count}")
+
+        return {
+            "success": True,
+            "success_count": success_count,
+            "failed_count": failed_count,
+            "failed_docs": failed_docs,
+            "message": f"Batch delete completed: {success_count} successful, {failed_count} failed"
+        }
+
+    def delete_knowledge_base(self, kb_id: str) -> Dict[str, Any]:
+        """
+        删除整个知识库（删除该知识库下的所有文档和切片）
+
+        流程:
+        1. 删除MySQL中该知识库的所有文档和切片
+        2. 删除ES中该知识库的所有切片
+        3. 删除Milvus中该知识库的所有向量
+
+        Args:
+            kb_id: 知识库ID
+
+        Returns:
+            结果字典
+        """
+        logger.info(f"开始删除知识库: {kb_id}")
+
+        try:
+            # Step 1: 删除MySQL中的知识库数据
+            mysql_result = self.mysql_client.delete_knowledge_base(kb_id)
+            if not mysql_result["success"]:
+                raise Exception("MySQL知识库删除失败")
+
+            deleted_doc_count = mysql_result["deleted_doc_count"]
+            deleted_chunk_count = mysql_result["deleted_chunk_count"]
+            logger.info(f"✓ MySQL已删除 {deleted_doc_count} 个文档, {deleted_chunk_count} 个切片")
+
+            # Step 2: 删除ES中的知识库数据
+            es_deleted = self.es_client.delete_knowledge_base(kb_id)
+            logger.info(f"✓ ES已删除 {es_deleted} 个切片")
+
+            # Step 3: 删除Milvus中的知识库数据
+            self.milvus_client.delete_knowledge_base(kb_id)
+            logger.info(f"✓ Milvus已删除知识库数据")
+
+            logger.info(f"知识库 {kb_id} 删除成功")
+
+            return {
+                "success": True,
+                "deleted_doc_count": deleted_doc_count,
+                "deleted_chunk_count": deleted_chunk_count,
+                "message": f"Knowledge base deleted: {deleted_doc_count} documents, {deleted_chunk_count} chunks removed"
+            }
+
+        except Exception as e:
+            logger.error(f"删除知识库失败: {e}")
+            return {
+                "success": False,
+                "deleted_doc_count": 0,
+                "deleted_chunk_count": 0,
+                "message": f"Delete knowledge base failed: {str(e)}"
+            }
+
 
 # 全局实例
 _aggregated_service = None

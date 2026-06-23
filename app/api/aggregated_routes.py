@@ -9,7 +9,10 @@ from app.models.aggregated import (
     BulkInsertResponse,
     HybridSearchRequest,
     HybridSearchResponse,
+    DeleteRequest,
     DeleteResponse,
+    DeleteKnowledgeBaseRequest,
+    DeleteKnowledgeBaseResponse,
     InitResponse,
     # 底层原子接口模型
     MySQLBulkRequest,
@@ -99,28 +102,72 @@ async def hybrid_search(request: HybridSearchRequest):
     return HybridSearchResponse(results=result["results"])
 
 
-@router.delete("/documents/{doc_id}", response_model=DeleteResponse, summary="删除文档")
-async def delete_document(doc_id: str, kb_id: str):
+@router.post("/documents/delete", response_model=DeleteResponse, summary="删除文档")
+async def delete_documents(request: DeleteRequest):
     """
-    删除文档接口 - 三库同步删除
+    删除文档接口 - 支持单个或批量删除
 
-    **流程**:
-    1. MySQL文档状态改为 FAILED (对检索隐形)
-    2. 删除MySQL切片
-    3. 删除ES切片
-    4. 删除Milvus切片
-
-    **路径参数**:
-    - doc_id: 文档ID
-
-    **查询参数**:
+    **请求体**:
     - kb_id: 知识库ID
+    - doc_ids: 文档ID列表（可以是单个或多个）
+
+    **示例 - 删除单个文档**:
+    ```json
+    {
+      "kb_id": "kb_finance",
+      "doc_ids": ["doc_001"]
+    }
+    ```
+
+    **示例 - 刹量删除**:
+    ```json
+    {
+      "kb_id": "kb_finance",
+      "doc_ids": ["doc_001", "doc_002", "doc_003"]
+    }
+    ```
+
+    **返回**:
+    - success_count: 成功删除的文档数量
+    - failed_count: 失败的文档数量
+    - failed_docs: 失败的文档ID列表
     """
     service = get_aggregated_service()
-    result = service.delete_document(doc_id=doc_id, kb_id=kb_id)
+    result = service.batch_delete_documents(kb_id=request.kb_id, doc_ids=request.doc_ids)
+
+    return DeleteResponse(
+        success=result["success"],
+        success_count=result["success_count"],
+        failed_count=result["failed_count"],
+        failed_docs=result["failed_docs"],
+        message=result["message"]
+    )
+
+
+@router.post("/knowledge-bases/delete", response_model=DeleteKnowledgeBaseResponse, summary="删除知识库")
+async def delete_knowledge_base(request: DeleteKnowledgeBaseRequest):
+    """
+    删除知识库接口 - 删除整个知识库及其所有文档
+
+    **警告**: 此操作将删除该知识库下的所有文档和切片，不可恢复！
+
+    **请求体**:
+    - kb_id: 要删除的知识库ID
+
+    **返回**:
+    - deleted_doc_count: 删除的文档数量
+    - deleted_chunk_count: 删除的切片数量
+    """
+    service = get_aggregated_service()
+    result = service.delete_knowledge_base(kb_id=request.kb_id)
 
     if result["success"]:
-        return DeleteResponse(success=True, message=result["message"])
+        return DeleteKnowledgeBaseResponse(
+            success=True,
+            deleted_doc_count=result["deleted_doc_count"],
+            deleted_chunk_count=result["deleted_chunk_count"],
+            message=result["message"]
+        )
     else:
         raise HTTPException(status_code=500, detail=result["message"])
 

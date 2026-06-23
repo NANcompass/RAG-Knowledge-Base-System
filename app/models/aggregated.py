@@ -77,9 +77,46 @@ class HybridSearchResponse(BaseModel):
     results: List[SearchResultItem] = Field(..., description="检索结果列表")
 
 
+class DeleteRequest(BaseModel):
+    """删除文档请求（支持单个或批量）"""
+    kb_id: str = Field(..., description="知识库ID")
+    doc_ids: List[str] = Field(..., description="文档ID列表（单个或多个）")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "kb_id": "kb_finance",
+                "doc_ids": ["doc_001"]
+            }
+        }
+
+
 class DeleteResponse(BaseModel):
     """删除响应"""
     success: bool = Field(..., description="成功状态")
+    success_count: int = Field(default=0, description="成功删除的文档数量")
+    failed_count: int = Field(default=0, description="失败的文档数量")
+    failed_docs: List[str] = Field(default=[], description="失败的文档ID列表")
+    message: str = Field(..., description="响应消息")
+
+
+class DeleteKnowledgeBaseRequest(BaseModel):
+    """删除知识库请求"""
+    kb_id: str = Field(..., description="要删除的知识库ID")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "kb_id": "kb_finance"
+            }
+        }
+
+
+class DeleteKnowledgeBaseResponse(BaseModel):
+    """删除知识库响应"""
+    success: bool = Field(..., description="成功状态")
+    deleted_doc_count: int = Field(..., description="删除的文档数量")
+    deleted_chunk_count: int = Field(..., description="删除的切片数量")
     message: str = Field(..., description="响应消息")
 
 

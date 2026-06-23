@@ -288,6 +288,30 @@ class ESClient:
             logger.error(f"Failed to delete chunks for {doc_id} in KB {kb_id}: {e}")
             return False
 
+    def delete_knowledge_base(self, kb_id: str) -> int:
+        """
+        Delete all chunks in a knowledge base
+
+        Args:
+            kb_id: Knowledge base ID
+
+        Returns:
+            int: Number of deleted documents
+        """
+        try:
+            query = {
+                "query": {
+                    "term": {"kb_id": kb_id}
+                }
+            }
+            result = self.client.delete_by_query(index=settings.ES_INDEX, body=query)
+            deleted = result.get('deleted', 0)
+            logger.info(f"Deleted {deleted} chunks from knowledge base: {kb_id}")
+            return deleted
+        except Exception as e:
+            logger.error(f"Failed to delete knowledge base {kb_id}: {e}")
+            return 0
+
     def close(self):
         """Close the Elasticsearch connection"""
         if self.client:

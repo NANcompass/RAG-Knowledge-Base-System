@@ -349,6 +349,29 @@ class MilvusClient:
             logger.error(f"Failed to delete chunks for {doc_id} in KB {kb_id}: {e}")
             return False
 
+    def delete_knowledge_base(self, kb_id: str) -> int:
+        """
+        Delete all chunks in a knowledge base
+
+        Args:
+            kb_id: Knowledge base ID
+
+        Returns:
+            int: Number of deleted entities
+        """
+        try:
+            collection = Collection(settings.MILVUS_COLLECTION)
+            collection.delete(expr=f'kb_id == "{kb_id}"')
+            collection.flush()
+
+            logger.info(f"Deleted chunks for knowledge base: {kb_id}")
+            # Milvus doesn't return exact count, so we return a placeholder
+            return 0
+
+        except Exception as e:
+            logger.error(f"Failed to delete knowledge base {kb_id}: {e}")
+            return 0
+
     def close(self):
         """Close the Milvus connection"""
         try:

@@ -26,6 +26,7 @@
 - [性能优化](#性能优化)
 - [常见问题](#常见问题)
 - [文档索引](#文档索引)
+- [更新日志](#更新日志)
 
 ---
 
@@ -72,8 +73,9 @@ MySQL (极简底座) + ES (文本索引 + doc_name冗余) + Milvus (向量索引
 
 - **统一初始化**: 单一 `/api/init` 入口，一次性创建所有数据库对象
 - **批量插入**: `/api/documents/bulk` 三库同步写入，**支持自动覆盖更新**，**必须指定kb_id**
-- **混合检索**: `/api/search/hybrid` ES+Milvus双路检索，自动去重补全，**锁定知识库范围**
-- **文档删除**: `/api/documents/{id}?kb_id=xxx` 三库同步删除，事务性保证
+- **混合检索**: `/api/search/hybrid` ES+Milvus双路检索，自动去重补全，**支持多知识库查询**
+- **删除文档**: `POST /api/documents/delete` 统一的删除接口，支持单个和批量删除
+- **删除知识库**: `POST /api/knowledge-bases/delete` 删除整个知识库及其所有数据
 
 ### 4. 智能覆盖更新
 
@@ -417,31 +419,101 @@ curl -X POST http://localhost:8020/api/search/hybrid \
 
 ---
 
-### 4. 删除文档
+### 4. 删除文档（统一接口）
 
+**功能特性**:
+- ✅ **统一接口**: 单一POST接口，支持单个和批量删除
+- ✅ **灵活使用**: `doc_ids` 参数可以是单个或多个文档ID
+- ✅ **详细统计**: 返回成功/失败数量和失败文档列表
+- ✅ **kb_id 必填**: 确保只删除指定知识库的数据
+
+**请求示例 - 删除单个文档**:
 ```bash
-curl -X DELETE "http://localhost:8020/api/documents/doc_001?kb_id=kb_finance"
+curl -X POST http://localhost:8020/api/documents/delete \
+  -H "Content-Type: application/json" \
+  -d '{
+    "kb_id": "kb_finance",
+    "doc_ids": ["doc_001"]
+  }'
 ```
 
-**响应**:
+**请求示例 - 批量删除多个文档**:
+```bash
+curl -X POST http://localhost:8020/api/documents/delete \
+  -H "Content-Type: application/json" \
+  -d '{
+    "kb_id": "kb_finance",
+    "doc_ids": ["doc_001", "doc_002", "doc_003"]
+  }'
+```
+
+**响应示例**:
 ```json
 {
   "success": true,
-  "message": "Document and related chunks deleted from all databases."
+  "success_count": 3,
+  "failed_count": 0,
+  "failed_docs": [],
+  "message": "Batch delete completed: 3 successful, 0 failed"
 }
 ```
 
 **执行流程**:
-1. MySQL文档状态改为FAILED
-2. 删除MySQL切片
-3. 删除ES切片
-4. 删除Milvus向量
+1. 验证 `kb_id` 和 `doc_ids` 参数
+2. 遍历 `doc_ids` 列表中的每个文档
+3. 对每个文档执行：
+   - 删除MySQL切片（先删除切片，因为有外键约束）
+   - 删除MySQL文档记录
+   - 删除ES切片
+   - 删除Milvus切片
+4. 统计成功和失败数量，记录失败文档ID
+5. 返回详细的删除统计信息
 
-**注意**: 必须指定 `kb_id` 参数，确保只删除指定知识库的数据
+**参数说明**:
+| 参数 | 类型 | 必填 | 描述 |
+|-----|------|------|------|
+| `kb_id` | string | ✅ | 知识库ID |
+| `doc_ids` | array[string] | ✅ | 文档ID列表（可以是单个或多个） |
+
+**注意事项**:
+- 🗑️ **不可逆**: 删除操作不可恢复，请谨慎操作
+- ⚠️ **kb_id 必填**: 必须指定知识库ID，确保只删除该知识库的数据
+- 📊 **返回详情**: 成功和失败的文档都会在响应中统计
+- 🔒 **隔离保证**: 只删除指定 kb_id 的数据，不影响其他知识库
+- ✅ **幂等性**: 删除不存在的文档不会报错，会被视为"已删除"
 
 ---
 
-### 5. Python完整示例
+### 5. 删除知识库
+
+**请求示例**:
+```bash
+curl -X POST http://localhost:8020/api/knowledge-bases/delete \
+  -H "Content-Type: application/json" \
+  -d '{
+    "kb_id": "kb_finance"
+  }'
+```
+
+**响应示例**:
+```json
+{
+  "success": true,
+  "deleted_doc_count": 10,
+  "deleted_chunk_count": 50,
+  "message": "Knowledge base deleted: 10 documents, 50 chunks removed"
+}
+```
+
+**功能说明**:
+- ⚠️ **危险操作**: 删除整个知识库及其所有文档和切片
+- 返回删除的文档数和切片数
+- 不影响其他知识库的数据
+- 此操作不可逆，请谨慎使用！
+
+---
+
+### 6. Python完整示例
 
 ```python
 import requests
@@ -451,8 +523,9 @@ BASE_URL = "http://localhost:8020"
 # 初始化
 requests.post(f"{BASE_URL}/api/init")
 
-# 插入文档
+# 插入文档（单知识库）
 doc_data = {
+    "kb_id": "kb_finance",
     "doc_id": "doc_001",
     "doc_name": "example.txt",
     "chunks": [
@@ -465,8 +538,9 @@ doc_data = {
 }
 requests.post(f"{BASE_URL}/api/documents/bulk", json=doc_data)
 
-# 检索
+# 检索（单知识库）
 search_data = {
+    "kb_id": "kb_finance",
     "query_text": "测试文本",
     "query_vector": [0.1] * 4096,
     "top_k": 10
@@ -474,8 +548,36 @@ search_data = {
 result = requests.post(f"{BASE_URL}/api/search/hybrid", json=search_data)
 print(result.json())
 
-# 删除
-requests.delete(f"{BASE_URL}/api/documents/doc_001")
+# 检索（多知识库）
+search_data = {
+    "kb_id": "kb_finance,kb_hr",
+    "query_text": "测试",
+    "query_vector": [0.1] * 4096,
+    "top_k": 10
+}
+result = requests.post(f"{BASE_URL}/api/search/hybrid", json=search_data)
+print(result.json())
+
+# 删除单个文档（使用统一接口）
+delete_data = {
+    "kb_id": "kb_finance",
+    "doc_ids": ["doc_001"]
+}
+result = requests.post(f"{BASE_URL}/api/documents/delete", json=delete_data)
+print(result.json())
+
+# 批量删除多个文档
+batch_delete_data = {
+    "kb_id": "kb_finance",
+    "doc_ids": ["doc_001", "doc_002", "doc_003"]
+}
+result = requests.post(f"{BASE_URL}/api/documents/delete", json=batch_delete_data)
+print(result.json())
+
+# 删除知识库
+delete_kb_data = {"kb_id": "kb_finance"}
+result = requests.post(f"{BASE_URL}/api/knowledge-bases/delete", json=delete_kb_data)
+print(result.json())
 ```
 
 ---
@@ -619,5 +721,52 @@ def generate_chunk_id(doc_id, index):
 - ⚠️ 覆盖更新会完全删除旧数据，无法恢复
 - ⚠️ 重要数据建议使用新文档ID而不是覆盖
 
+---
 
+## 📝 更新日志
+
+### v2.1.0 (2026-06-23)
+
+**统一删除接口** - 合并删除文档和批量删除文档为一个POST接口
+
+#### 核心改进
+
+1. **统一API设计**
+   - 新接口: `POST /api/documents/delete`
+   - 废弃: `DELETE /api/documents/{doc_id}` 和 `POST /api/documents/batch-delete`
+
+2. **灵活的参数**
+   - `doc_ids` 支持单个或多个文档ID
+   - 单个删除: `{"kb_id": "kb_finance", "doc_ids": ["doc_001"]}`
+   - 批量删除: `{"kb_id": "kb_finance", "doc_ids": ["doc_001", "doc_002"]}`
+
+3. **详细的响应**
+   - `success_count`: 成功删除数量
+   - `failed_count`: 失败数量
+   - `failed_docs`: 失败文档列表
+
+4. **增强的容错性**
+   - 幂等性: 删除不存在的文档不报错
+   - 混合场景: 支持部分存在、部分不存在
+
+#### 迁移指南
+
+```python
+# 旧方式（已废弃）
+requests.delete(f"{BASE_URL}/api/documents/doc_001?kb_id=kb_finance")
+
+# 新方式（推荐）
+delete_data = {"kb_id": "kb_finance", "doc_ids": ["doc_001"]}
+requests.post(f"{BASE_URL}/api/documents/delete", json=delete_data)
+```
+
+完整更新日志: [CHANGELOG.md](CHANGELOG.md)
+
+---
+
+## 📚 文档索引
+
+- **API文档**: [API_DOCUMENTATION.md](API_DOCUMENTATION.md) - 完整的API接口文档
+- **更新日志**: [CHANGELOG.md](CHANGELOG.md) - 版本更新记录
+- **测试报告**: [test_report.md](test_report.md) - 测试结果和性能指标
 
