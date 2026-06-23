@@ -65,27 +65,29 @@ class AggregatedService:
         Returns:
             结果字典
         """
+        kb_id = request.kb_id
         doc_id = request.doc_id
         doc_name = request.doc_name
         chunks = request.chunks
 
-        logger.info(f"开始批量插入文档: {doc_id}, 切片数: {len(chunks)}")
+        logger.info(f"开始批量插入文档: {doc_id} 到知识库: {kb_id}, 切片数: {len(chunks)}")
 
         try:
             # Step 0: 检查文档是否已存在，如果存在则先删除（覆盖更新）
-            existing_doc = self.mysql_client.get_document(doc_id)
+            existing_doc = self.mysql_client.get_document(doc_id=doc_id, kb_id=kb_id)
             if existing_doc:
-                logger.info(f"文档 {doc_id} 已存在，执行覆盖更新...")
+                logger.info(f"文档 {doc_id} 在知识库 {kb_id} 已存在，执行覆盖更新...")
                 # 删除旧文档和切片
-                self.mysql_client.delete_chunks_by_doc(doc_id)
-                self.mysql_client.delete_document(doc_id)
-                self.es_client.delete_chunks_by_doc(doc_id)
-                self.milvus_client.delete_chunks_by_doc(doc_id)
-                logger.info(f"✓ 已删除旧文档: {doc_id}")
+                self.mysql_client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
+                self.mysql_client.delete_document(doc_id=doc_id, kb_id=kb_id)
+                self.es_client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
+                self.milvus_client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
+                logger.info(f"✓ 已删除旧文档: {doc_id} 从知识库: {kb_id}")
 
             # Step 1: 创建MySQL文档 (status=SUCCESS)
             success = self.mysql_client.create_document(
                 doc_id=doc_id,
+                kb_id=kb_id,
                 doc_name=doc_name,
                 status="SUCCESS"
             )
@@ -96,6 +98,7 @@ class AggregatedService:
             mysql_chunks = [
                 {
                     "chunk_id": chunk["chunk_id"],
+                    "kb_id": kb_id,
                     "doc_id": doc_id,
                     "content": chunk["content"]
                 }
@@ -105,10 +108,11 @@ class AggregatedService:
             if success == 0:
                 raise Exception("MySQL切片插入失败")
 
-            # Step 3: 批量插入ES切片 (含doc_name)
+            # Step 3: 批量插入ES切片 (含kb_id和doc_name)
             es_chunks = [
                 {
                     "chunk_id": chunk["chunk_id"],
+                    "kb_id": kb_id,
                     "doc_id": doc_id,
                     "doc_name": doc_name,
                     "content": chunk["content"]
@@ -119,10 +123,11 @@ class AggregatedService:
             if success == 0:
                 raise Exception("ES切片插入失败")
 
-            # Step 4: 批量插入Milvus向量 (含doc_name)
+            # Step 4: 批量插入Milvus向量 (含kb_id和doc_name)
             milvus_chunks = [
                 {
                     "chunk_id": chunk["chunk_id"],
+                    "kb_id": kb_id,
                     "doc_id": doc_id,
                     "doc_name": doc_name,
                     "vector": chunk["vector"]
@@ -133,13 +138,13 @@ class AggregatedService:
             if success == 0:
                 raise Exception("Milvus向量插入失败")
 
-            logger.info(f"✓ 文档 {doc_id} 插入成功")
+            logger.info(f"✓ 文档 {doc_id} 插入知识库 {kb_id} 成功")
             return {"success": True, "message": "Bulk insert completed."}
 
         except Exception as e:
             logger.error(f"批量插入失败: {e}")
             # 将MySQL文档状态设为FAILED
-            self.mysql_client.update_document_status(doc_id, "FAILED")
+            self.mysql_client.update_document_status(doc_id=doc_id, kb_id=kb_id, status="FAILED")
             return {"success": False, "message": f"Bulk insert failed: {str(e)}"}
 
     def hybrid_search(self, request: HybridSearchRequest) -> Dict[str, Any]:
@@ -147,8 +152,8 @@ class AggregatedService:
         混合检索 - ES文本检索 + Milvus向量检索
 
         去重逻辑:
-        1. ES结果已包含content, doc_name
-        2. Milvus结果已包含doc_name，但无content
+        1. ES结果已包含content, doc_name, kb_id
+        2. Milvus结果已包含doc_name, kb_id，但无content
         3. 按chunk_id去重，优先保留ES结果
         4. 对纯Milvus结果，从MySQL批量补全content
 
@@ -158,23 +163,26 @@ class AggregatedService:
         Returns:
             检索结果
         """
+        kb_ids = request.get_kb_ids()  # 获取知识库ID列表
         query_text = request.query_text
         query_vector = request.query_vector
         top_k = request.top_k
 
-        logger.info(f"混合检索: query='{query_text}', top_k={top_k}")
+        logger.info(f"混合检索: 知识库={kb_ids}, query='{query_text}', top_k={top_k}")
 
         try:
-            # Step 1: ES文本检索
+            # Step 1: ES文本检索（过滤kb_ids列表）
             es_results = self.es_client.search_text(
                 query_text=query_text,
+                kb_ids=kb_ids,
                 top_k=top_k
             )
             logger.info(f"ES检索返回: {len(es_results)} 条")
 
-            # Step 2: Milvus向量检索
+            # Step 2: Milvus向量检索（过滤kb_ids列表）
             milvus_results = self.milvus_client.search_vector(
                 query_vector=query_vector,
+                kb_ids=kb_ids,
                 top_k=top_k
             )
             logger.info(f"Milvus检索返回: {len(milvus_results)} 条")
@@ -191,6 +199,7 @@ class AggregatedService:
                     results.append({
                         "chunk_id": chunk_id,
                         "doc_id": item["doc_id"],
+                        "kb_id": item["kb_id"],
                         "doc_name": item["doc_name"],
                         "content": item["content"],
                         "score": item["score"],
@@ -206,14 +215,13 @@ class AggregatedService:
                     milvus_only_chunks.append({
                         "chunk_id": chunk_id,
                         "doc_id": item["doc_id"],
+                        "kb_id": item["kb_id"],
                         "doc_name": item["doc_name"],
                         "distance": item["distance"]
                     })
 
             # Step 4: 从MySQL批量补全Milvus结果的content
             if milvus_only_chunks:
-                chunk_ids = [c["chunk_id"] for c in milvus_only_chunks]
-                # 批量获取MySQL content
                 for chunk_info in milvus_only_chunks:
                     chunk = self.mysql_client.get_chunk(chunk_info["chunk_id"])
                     content = chunk.content if chunk else ""
@@ -221,6 +229,7 @@ class AggregatedService:
                     results.append({
                         "chunk_id": chunk_info["chunk_id"],
                         "doc_id": chunk_info["doc_id"],
+                        "kb_id": chunk_info["kb_id"],
                         "doc_name": chunk_info["doc_name"],
                         "content": content,
                         "score": chunk_info["distance"],
@@ -234,7 +243,7 @@ class AggregatedService:
             logger.error(f"混合检索失败: {e}")
             return {"results": []}
 
-    def delete_document(self, doc_id: str) -> Dict[str, Any]:
+    def delete_document(self, doc_id: str, kb_id: str) -> Dict[str, Any]:
         """
         删除文档及所有切片
 
@@ -246,33 +255,34 @@ class AggregatedService:
 
         Args:
             doc_id: 文档ID
+            kb_id: 知识库ID
 
         Returns:
             结果字典
         """
-        logger.info(f"开始删除文档: {doc_id}")
+        logger.info(f"开始删除文档: {doc_id} 从知识库: {kb_id}")
 
         try:
             # Step 1: 删除MySQL切片
-            success = self.mysql_client.delete_chunks_by_doc(doc_id)
+            success = self.mysql_client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
             if success:
                 logger.info(f"✓ MySQL切片已删除")
             else:
                 logger.warning(f"MySQL切片删除失败或不存在: {doc_id}")
 
             # Step 2: 删除MySQL文档记录
-            success = self.mysql_client.delete_document(doc_id)
+            success = self.mysql_client.delete_document(doc_id=doc_id, kb_id=kb_id)
             if success:
                 logger.info(f"✓ MySQL文档记录已删除")
             else:
                 logger.warning(f"MySQL文档删除失败或不存在: {doc_id}")
 
             # Step 3: 删除ES切片
-            self.es_client.delete_chunks_by_doc(doc_id)
+            self.es_client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
             logger.info(f"✓ ES切片已删除")
 
             # Step 4: 删除Milvus切片
-            self.milvus_client.delete_chunks_by_doc(doc_id)
+            self.milvus_client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
             logger.info(f"✓ Milvus切片已删除")
 
             return {

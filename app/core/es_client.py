@@ -57,7 +57,7 @@ class ESClient:
                 return True
 
             # Define mappings for RAG knowledge chunks - minimal fields with doc_name redundancy
-            # According to instruction.md: chunk_id, doc_id, doc_name, content
+            # According to instruction.md: chunk_id, doc_id, kb_id, doc_name, content
             mappings = {
                 "mappings": {
                     "properties": {
@@ -65,6 +65,9 @@ class ESClient:
                             "type": "keyword"
                         },
                         "doc_id": {
+                            "type": "keyword"
+                        },
+                        "kb_id": {
                             "type": "keyword"
                         },
                         "doc_name": {
@@ -87,13 +90,14 @@ class ESClient:
             logger.error(f"Failed to create index {index_name}: {e}")
             return False
 
-    def insert_chunk(self, chunk_id: str, doc_id: str, doc_name: str, content: str) -> bool:
+    def insert_chunk(self, chunk_id: str, doc_id: str, kb_id: str, doc_name: str, content: str) -> bool:
         """
         Insert a chunk for text search
 
         Args:
             chunk_id: Chunk unique ID
             doc_id: Document ID
+            kb_id: Knowledge base ID
             doc_name: Document name (redundant for retrieval)
             content: Text content
 
@@ -104,6 +108,7 @@ class ESClient:
             doc = {
                 "chunk_id": chunk_id,
                 "doc_id": doc_id,
+                "kb_id": kb_id,
                 "doc_name": doc_name,
                 "content": content
             }
@@ -114,7 +119,7 @@ class ESClient:
                 id=chunk_id
             )
 
-            logger.info(f"Inserted chunk into ES: {chunk_id}")
+            logger.info(f"Inserted chunk into ES: {chunk_id} in KB: {kb_id}")
             return True
 
         except ApiError as e:
@@ -126,7 +131,7 @@ class ESClient:
         Bulk insert chunks
 
         Args:
-            chunks: List of chunk dictionaries with chunk_id, doc_id, doc_name, content
+            chunks: List of chunk dictionaries with chunk_id, doc_id, kb_id, doc_name, content
 
         Returns:
             tuple: (success_count, failed_count)
@@ -141,6 +146,7 @@ class ESClient:
                     "_source": {
                         "chunk_id": chunk["chunk_id"],
                         "doc_id": chunk["doc_id"],
+                        "kb_id": chunk["kb_id"],
                         "doc_name": chunk["doc_name"],
                         "content": chunk["content"]
                     }
@@ -156,14 +162,15 @@ class ESClient:
             logger.error(f"Failed to bulk insert chunks to ES: {e}")
             return 0, len(chunks)
 
-    def search_text(self, query_text: str, top_k: int = 10, filter_dict: Optional[Dict] = None) -> List[Dict[str, Any]]:
+    def search_text(self, query_text: str, kb_ids: List[str], top_k: int = 10, filter_dict: Optional[Dict] = None) -> List[Dict[str, Any]]:
         """
-        Search chunks by text
+        Search chunks by text within knowledge bases
 
         Args:
             query_text: Text query
+            kb_ids: Knowledge base IDs (list, required filter)
             top_k: Number of results
-            filter_dict: Optional filters (e.g., {"doc_id": "xxx"})
+            filter_dict: Optional additional filters (e.g., {"doc_id": "xxx"})
 
         Returns:
             List of search results
@@ -181,17 +188,18 @@ class ESClient:
                                     }
                                 }
                             }
+                        ],
+                        "filter": [
+                            {"terms": {"kb_id": kb_ids}}
                         ]
                     }
                 }
             }
 
-            # Add filters if provided
+            # Add additional filters if provided
             if filter_dict:
-                filter_clauses = []
                 for key, value in filter_dict.items():
-                    filter_clauses.append({"term": {key: value}})
-                query["query"]["bool"]["filter"] = filter_clauses
+                    query["query"]["bool"]["filter"].append({"term": {key: value}})
 
             result = self.client.search(
                 index=settings.ES_INDEX,
@@ -206,12 +214,13 @@ class ESClient:
                 results.append({
                     "chunk_id": source['chunk_id'],
                     "doc_id": source['doc_id'],
+                    "kb_id": source['kb_id'],
                     "doc_name": source['doc_name'],
                     "content": source['content'],
                     "score": hit['_score']
                 })
 
-            logger.info(f"ES text search returned {len(results)} results")
+            logger.info(f"ES text search returned {len(results)} results from KB: {kb_ids}")
             return results
 
         except ApiError as e:
@@ -259,19 +268,24 @@ class ESClient:
             self.client.close()
             logger.info("Elasticsearch connection closed")
 
-    def delete_chunks_by_doc(self, doc_id: str) -> bool:
-        """Delete all chunks for a document"""
+    def delete_chunks_by_doc(self, doc_id: str, kb_id: str) -> bool:
+        """Delete all chunks for a document in a knowledge base"""
         try:
             query = {
                 "query": {
-                    "term": {"doc_id": doc_id}
+                    "bool": {
+                        "filter": [
+                            {"term": {"doc_id": doc_id}},
+                            {"term": {"kb_id": kb_id}}
+                        ]
+                    }
                 }
             }
             self.client.delete_by_query(index=settings.ES_INDEX, body=query)
-            logger.info(f"Deleted chunks for document: {doc_id}")
+            logger.info(f"Deleted chunks for document: {doc_id} in KB: {kb_id}")
             return True
         except Exception as e:
-            logger.error(f"Failed to delete chunks for {doc_id}: {e}")
+            logger.error(f"Failed to delete chunks for {doc_id} in KB {kb_id}: {e}")
             return False
 
     def close(self):

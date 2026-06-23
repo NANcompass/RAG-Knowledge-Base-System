@@ -9,6 +9,7 @@ from typing import List, Dict, Any, Optional
 
 class BulkInsertRequest(BaseModel):
     """批量插入请求 - 文档+切片"""
+    kb_id: str = Field(..., description="知识库ID")
     doc_id: str = Field(..., description="文档唯一ID (建议使用文件MD5)")
     doc_name: str = Field(..., description="文档名称")
     chunks: List[Dict[str, Any]] = Field(..., description="切片列表")
@@ -16,6 +17,7 @@ class BulkInsertRequest(BaseModel):
     class Config:
         json_schema_extra = {
             "example": {
+                "kb_id": "kb_finance_001",
                 "doc_id": "doc_01",
                 "doc_name": "手册.txt",
                 "chunks": [
@@ -31,6 +33,7 @@ class BulkInsertRequest(BaseModel):
 
 class HybridSearchRequest(BaseModel):
     """混合检索请求"""
+    kb_id: str = Field(..., description="知识库ID，锁定搜索范围（单个或多个，多个用逗号分隔，如 'kb_finance,kb_hr'）")
     query_text: str = Field(..., description="文本检索关键词")
     query_vector: List[float] = Field(..., description="向量检索的查询向量")
     top_k: int = Field(default=10, description="每种检索返回数量")
@@ -38,11 +41,16 @@ class HybridSearchRequest(BaseModel):
     class Config:
         json_schema_extra = {
             "example": {
+                "kb_id": "kb_finance",
                 "query_text": "检索关键词",
                 "query_vector": [0.012, -0.345, 0.891],
                 "top_k": 10
             }
         }
+
+    def get_kb_ids(self) -> List[str]:
+        """获取知识库ID列表"""
+        return [kb.strip() for kb in self.kb_id.split(",") if kb.strip()]
 
 
 # ==================== 响应模型 ====================
@@ -57,6 +65,7 @@ class SearchResultItem(BaseModel):
     """检索结果项"""
     chunk_id: str = Field(..., description="切片ID")
     doc_id: str = Field(..., description="文档ID")
+    kb_id: str = Field(..., description="知识库ID")
     doc_name: str = Field(..., description="文档名称")
     content: str = Field(..., description="文本内容")
     score: float = Field(..., description="检索分数")
@@ -85,6 +94,7 @@ class InitResponse(BaseModel):
 class MySQLChunkItem(BaseModel):
     """MySQL切片项"""
     chunk_id: str
+    kb_id: str
     doc_id: str
     content: str
 
@@ -97,6 +107,7 @@ class MySQLBulkRequest(BaseModel):
 class ESChunkItem(BaseModel):
     """ES切片项"""
     chunk_id: str
+    kb_id: str
     doc_id: str
     doc_name: str
     content: str
@@ -109,13 +120,19 @@ class ESBulkRequest(BaseModel):
 
 class ESSearchRequest(BaseModel):
     """ES检索请求"""
+    kb_id: str = Field(..., description="知识库ID（单个或多个，多个用逗号分隔）")
     query: str
     top_k: int = 10
+
+    def get_kb_ids(self) -> List[str]:
+        """获取知识库ID列表"""
+        return [kb.strip() for kb in self.kb_id.split(",") if kb.strip()]
 
 
 class MilvusChunkItem(BaseModel):
     """Milvus切片项"""
     chunk_id: str
+    kb_id: str
     doc_id: str
     doc_name: str
     vector: List[float]
@@ -128,5 +145,12 @@ class MilvusBulkRequest(BaseModel):
 
 class MilvusSearchRequest(BaseModel):
     """Milvus检索请求"""
+    kb_id: str = Field(..., description="知识库ID（单个或多个，多个用逗号分隔）")
+    vector: List[float]
+    top_k: int = 10
+
+    def get_kb_ids(self) -> List[str]:
+        """获取知识库ID列表"""
+        return [kb.strip() for kb in self.kb_id.split(",") if kb.strip()]
     vector: List[float]
     top_k: int = 10

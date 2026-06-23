@@ -30,12 +30,14 @@ class KnowledgeDocument(Base):
     __tablename__ = "knowledge_document"
 
     doc_id = Column(String(64), primary_key=True, comment="Document unique ID (file MD5)")
+    kb_id = Column(String(64), index=True, comment="Knowledge base ID")
     doc_name = Column(String(255), nullable=False, comment="File name for frontend display")
     status = Column(String(20), nullable=False, comment="Status: PENDING, SUCCESS, FAILED")
 
     def to_dict(self):
         return {
             "doc_id": self.doc_id,
+            "kb_id": self.kb_id,
             "doc_name": self.doc_name,
             "status": self.status
         }
@@ -46,12 +48,14 @@ class KnowledgeChunk(Base):
     __tablename__ = "knowledge_chunk"
 
     chunk_id = Column(String(64), primary_key=True, comment="Chunk unique ID")
+    kb_id = Column(String(64), index=True, comment="Knowledge base ID")
     doc_id = Column(String(64), ForeignKey('knowledge_document.doc_id'), index=True, comment="Associated document ID")
     content = Column(Text, nullable=False, comment="Chunk text content")
 
     def to_dict(self):
         return {
             "chunk_id": self.chunk_id,
+            "kb_id": self.kb_id,
             "doc_id": self.doc_id,
             "content": self.content
         }
@@ -116,12 +120,13 @@ class MySQLClient:
             logger.error(f"Failed to initialize MySQL client: {e}")
             raise
 
-    def create_document(self, doc_id: str, doc_name: str, status: str = "SUCCESS") -> Optional[KnowledgeDocument]:
+    def create_document(self, doc_id: str, kb_id: str, doc_name: str, status: str = "SUCCESS") -> Optional[KnowledgeDocument]:
         """
         Create a new document record (minimal fields)
 
         Args:
             doc_id: Document unique ID
+            kb_id: Knowledge base ID
             doc_name: File name
             status: Document status (PENDING, SUCCESS, FAILED)
 
@@ -132,62 +137,74 @@ class MySQLClient:
             with SessionLocal() as session:
                 doc = KnowledgeDocument(
                     doc_id=doc_id,
+                    kb_id=kb_id,
                     doc_name=doc_name,
                     status=status
                 )
                 session.add(doc)
                 session.commit()
                 session.refresh(doc)
-                logger.info(f"Created document: {doc_id}")
+                logger.info(f"Created document: {doc_id} in KB: {kb_id}")
                 return doc
         except Exception as e:
             logger.error(f"Failed to create document: {e}")
             return None
 
-    def get_document(self, doc_id: str) -> Optional[KnowledgeDocument]:
-        """Get document by ID"""
+    def get_document(self, doc_id: str, kb_id: str) -> Optional[KnowledgeDocument]:
+        """Get document by ID and kb_id"""
         try:
             with SessionLocal() as session:
-                return session.query(KnowledgeDocument).filter(KnowledgeDocument.doc_id == doc_id).first()
+                return session.query(KnowledgeDocument).filter(
+                    KnowledgeDocument.doc_id == doc_id,
+                    KnowledgeDocument.kb_id == kb_id
+                ).first()
         except Exception as e:
-            logger.error(f"Failed to get document {doc_id}: {e}")
+            logger.error(f"Failed to get document {doc_id} in KB {kb_id}: {e}")
             return None
 
-    def update_document_status(self, doc_id: str, status: str) -> bool:
+    def update_document_status(self, doc_id: str, kb_id: str, status: str) -> bool:
         """Update document status"""
         try:
             with SessionLocal() as session:
                 session.query(KnowledgeDocument).filter(
-                    KnowledgeDocument.doc_id == doc_id
+                    KnowledgeDocument.doc_id == doc_id,
+                    KnowledgeDocument.kb_id == kb_id
                 ).update({"status": status})
                 session.commit()
-                logger.info(f"Updated document {doc_id} status to {status}")
+                logger.info(f"Updated document {doc_id} in KB {kb_id} status to {status}")
                 return True
         except Exception as e:
             logger.error(f"Failed to update document status: {e}")
             return False
 
-    def delete_document(self, doc_id: str) -> bool:
+    def delete_document(self, doc_id: str, kb_id: str) -> bool:
         """Delete document and its chunks"""
         try:
             with SessionLocal() as session:
                 # Delete chunks first
-                session.query(KnowledgeChunk).filter(KnowledgeChunk.doc_id == doc_id).delete()
+                session.query(KnowledgeChunk).filter(
+                    KnowledgeChunk.doc_id == doc_id,
+                    KnowledgeChunk.kb_id == kb_id
+                ).delete()
                 # Delete document
-                session.query(KnowledgeDocument).filter(KnowledgeDocument.doc_id == doc_id).delete()
+                session.query(KnowledgeDocument).filter(
+                    KnowledgeDocument.doc_id == doc_id,
+                    KnowledgeDocument.kb_id == kb_id
+                ).delete()
                 session.commit()
-                logger.info(f"Deleted document: {doc_id}")
+                logger.info(f"Deleted document: {doc_id} from KB: {kb_id}")
                 return True
         except Exception as e:
-            logger.error(f"Failed to delete document {doc_id}: {e}")
+            logger.error(f"Failed to delete document {doc_id} from KB {kb_id}: {e}")
             return False
 
-    def create_chunk(self, chunk_id: str, doc_id: str, content: str) -> Optional[KnowledgeChunk]:
+    def create_chunk(self, chunk_id: str, kb_id: str, doc_id: str, content: str) -> Optional[KnowledgeChunk]:
         """
         Create a new chunk record (minimal fields)
 
         Args:
             chunk_id: Chunk unique ID
+            kb_id: Knowledge base ID
             doc_id: Associated document ID
             content: Chunk text content
 
@@ -198,13 +215,14 @@ class MySQLClient:
             with SessionLocal() as session:
                 chunk = KnowledgeChunk(
                     chunk_id=chunk_id,
+                    kb_id=kb_id,
                     doc_id=doc_id,
                     content=content
                 )
                 session.add(chunk)
                 session.commit()
                 session.refresh(chunk)
-                logger.info(f"Created chunk: {chunk_id}")
+                logger.info(f"Created chunk: {chunk_id} in KB: {kb_id}")
                 return chunk
         except Exception as e:
             logger.error(f"Failed to create chunk: {e}")
@@ -219,15 +237,16 @@ class MySQLClient:
             logger.error(f"Failed to get chunk {chunk_id}: {e}")
             return None
 
-    def get_chunks_by_doc(self, doc_id: str) -> List[KnowledgeChunk]:
+    def get_chunks_by_doc(self, doc_id: str, kb_id: str) -> List[KnowledgeChunk]:
         """Get all chunks for a document"""
         try:
             with SessionLocal() as session:
                 return session.query(KnowledgeChunk).filter(
-                    KnowledgeChunk.doc_id == doc_id
-                ).order_by(KnowledgeChunk.chunk_index).all()
+                    KnowledgeChunk.doc_id == doc_id,
+                    KnowledgeChunk.kb_id == kb_id
+                ).all()
         except Exception as e:
-            logger.error(f"Failed to get chunks for document {doc_id}: {e}")
+            logger.error(f"Failed to get chunks for document {doc_id} in KB {kb_id}: {e}")
             return []
 
     def delete_chunk(self, chunk_id: str) -> bool:
@@ -263,33 +282,19 @@ class MySQLClient:
             logger.error(f"Failed to bulk create chunks: {e}")
             return 0, len(chunks)
 
-    def delete_chunks_by_doc(self, doc_id: str) -> bool:
+    def delete_chunks_by_doc(self, doc_id: str, kb_id: str) -> bool:
         """Delete all chunks for a document"""
         try:
             with SessionLocal() as session:
                 session.query(KnowledgeChunk).filter(
-                    KnowledgeChunk.doc_id == doc_id
+                    KnowledgeChunk.doc_id == doc_id,
+                    KnowledgeChunk.kb_id == kb_id
                 ).delete()
                 session.commit()
-                logger.info(f"Deleted chunks for document: {doc_id}")
+                logger.info(f"Deleted chunks for document: {doc_id} in KB: {kb_id}")
                 return True
         except Exception as e:
-            logger.error(f"Failed to delete chunks for {doc_id}: {e}")
-            return False
-
-    def delete_document(self, doc_id: str) -> bool:
-        """Delete document record"""
-        try:
-            with SessionLocal() as session:
-                session.query(KnowledgeDocument).filter(
-                    KnowledgeDocument.doc_id == doc_id
-                ).delete()
-                session.commit()
-                logger.info(f"Deleted document: {doc_id}")
-                return True
-        except Exception as e:
-            logger.error(f"Failed to delete document {doc_id}: {e}")
-            logger.error(f"Failed to delete chunks for {doc_id}: {e}")
+            logger.error(f"Failed to delete chunks for {doc_id} in KB {kb_id}: {e}")
             return False
 
 # Global MySQL client instance

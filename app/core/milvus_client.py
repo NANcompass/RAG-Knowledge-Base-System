@@ -58,7 +58,7 @@ class MilvusClient:
             handler = GrpcHandler(host=settings.MILVUS_HOST, port=settings.MILVUS_PORT)
 
             # Define fields in dict format (required by GrpcHandler)
-            # Add doc_name field for redundancy
+            # Add kb_id field for multi-knowledge-base support
             fields = {
                 "fields": [
                     {
@@ -74,6 +74,11 @@ class MilvusClient:
                         "params": {"max_length": 64}
                     },
                     {
+                        "name": "kb_id",
+                        "type": DataType.VARCHAR,
+                        "params": {"max_length": 64}
+                    },
+                    {
                         "name": "doc_name",
                         "type": DataType.VARCHAR,
                         "params": {"max_length": 255}
@@ -84,7 +89,7 @@ class MilvusClient:
                         "params": {"dim": settings.VECTOR_DIMENSION}
                     }
                 ],
-                "description": "RAG Vector Index Collection"
+                "description": "RAG Vector Index Collection with Multi-KB Support"
             }
 
             # Create collection using raw gRPC
@@ -129,13 +134,14 @@ class MilvusClient:
             traceback.print_exc()
             return False
 
-    def insert_chunk(self, chunk_id: str, doc_id: str, doc_name: str, vector: List[float]) -> bool:
+    def insert_chunk(self, chunk_id: str, doc_id: str, kb_id: str, doc_name: str, vector: List[float]) -> bool:
         """
         Insert a chunk for vector search
 
         Args:
             chunk_id: Chunk unique ID
             doc_id: Document ID
+            kb_id: Knowledge base ID
             doc_name: Document name (redundant for retrieval)
             vector: Embedding vector
 
@@ -145,11 +151,11 @@ class MilvusClient:
         try:
             collection = Collection(settings.MILVUS_COLLECTION)
 
-            data = [[chunk_id], [doc_id], [doc_name], [vector]]
+            data = [[chunk_id], [doc_id], [kb_id], [doc_name], [vector]]
             collection.insert(data)
             collection.flush()
 
-            logger.info(f"Inserted chunk into Milvus: {chunk_id}")
+            logger.info(f"Inserted chunk into Milvus: {chunk_id} in KB: {kb_id}")
             return True
 
         except Exception as e:
@@ -161,7 +167,7 @@ class MilvusClient:
         Bulk insert chunks
 
         Args:
-            chunks: List of chunk dictionaries with chunk_id, doc_id, doc_name, vector
+            chunks: List of chunk dictionaries with chunk_id, doc_id, kb_id, doc_name, vector
 
         Returns:
             tuple: (success_count, failed_count)
@@ -172,10 +178,11 @@ class MilvusClient:
             # Prepare data
             chunk_ids = [chunk["chunk_id"] for chunk in chunks]
             doc_ids = [chunk["doc_id"] for chunk in chunks]
+            kb_ids = [chunk["kb_id"] for chunk in chunks]
             doc_names = [chunk["doc_name"] for chunk in chunks]
             vectors = [chunk["vector"] for chunk in chunks]
 
-            data = [chunk_ids, doc_ids, doc_names, vectors]
+            data = [chunk_ids, doc_ids, kb_ids, doc_names, vectors]
             result = collection.insert(data)
             collection.flush()
 
@@ -191,16 +198,18 @@ class MilvusClient:
     def search_vector(
         self,
         query_vector: List[float],
+        kb_ids: List[str],
         top_k: int = 10,
         filter_expr: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
-        Search chunks by vector similarity
+        Search chunks by vector similarity within knowledge bases
 
         Args:
             query_vector: Query vector
+            kb_ids: Knowledge base IDs (list, required filter)
             top_k: Number of results
-            filter_expr: Optional filter expression (e.g., 'doc_id == "xxx"')
+            filter_expr: Optional additional filter expression
 
         Returns:
             List of search results
@@ -229,13 +238,20 @@ class MilvusClient:
 
             search_params = {"metric_type": "L2", "params": {"nprobe": 10}}
 
+            # Build filter expression with kb_ids (using IN operator)
+            kb_filter = f'kb_id in {kb_ids}'
+            if filter_expr:
+                final_filter = f'{kb_filter} and {filter_expr}'
+            else:
+                final_filter = kb_filter
+
             results = collection.search(
                 data=[query_vector],
                 anns_field="vector",
                 param=search_params,
                 limit=top_k,
-                expr=filter_expr,
-                output_fields=["chunk_id", "doc_id", "doc_name"]
+                expr=final_filter,
+                output_fields=["chunk_id", "doc_id", "kb_id", "doc_name"]
             )
 
             # Format results
@@ -247,11 +263,12 @@ class MilvusClient:
                     formatted_results.append({
                         "chunk_id": chunk_id,
                         "doc_id": hit.fields.get('doc_id') if hasattr(hit, 'fields') else None,
+                        "kb_id": hit.fields.get('kb_id') if hasattr(hit, 'fields') else None,
                         "doc_name": hit.fields.get('doc_name') if hasattr(hit, 'fields') else None,
                         "distance": hit.distance
                     })
 
-            logger.info(f"Milvus vector search returned {len(formatted_results)} results")
+            logger.info(f"Milvus vector search returned {len(formatted_results)} results from KB: {kb_ids}")
             return formatted_results
 
         except Exception as e:
@@ -276,7 +293,7 @@ class MilvusClient:
 
             results = collection.query(
                 expr=f'chunk_id == "{chunk_id}"',
-                output_fields=["chunk_id", "doc_id", "doc_name", "vector"]
+                output_fields=["chunk_id", "doc_id", "kb_id", "doc_name", "vector"]
             )
 
             if results:
@@ -309,26 +326,27 @@ class MilvusClient:
             logger.error(f"Failed to delete chunk {chunk_id} from Milvus: {e}")
             return False
 
-    def delete_chunks_by_doc(self, doc_id: str) -> bool:
+    def delete_chunks_by_doc(self, doc_id: str, kb_id: str) -> bool:
         """
-        Delete all chunks for a document
+        Delete all chunks for a document in a knowledge base
 
         Args:
             doc_id: Document ID
+            kb_id: Knowledge base ID
 
         Returns:
             bool: Success status
         """
         try:
             collection = Collection(settings.MILVUS_COLLECTION)
-            collection.delete(expr=f'doc_id == "{doc_id}"')
+            collection.delete(expr=f'doc_id == "{doc_id}" and kb_id == "{kb_id}"')
             collection.flush()
 
-            logger.info(f"Deleted chunks for document: {doc_id}")
+            logger.info(f"Deleted chunks for document: {doc_id} in KB: {kb_id}")
             return True
 
         except Exception as e:
-            logger.error(f"Failed to delete chunks for {doc_id}: {e}")
+            logger.error(f"Failed to delete chunks for {doc_id} in KB {kb_id}: {e}")
             return False
 
     def close(self):

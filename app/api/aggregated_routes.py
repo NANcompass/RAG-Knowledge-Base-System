@@ -55,6 +55,7 @@ async def bulk_insert_document(request: BulkInsertRequest):
     **失败处理**: 任一步骤失败，MySQL文档状态置为 FAILED
 
     **请求体**:
+    - kb_id: 知识库ID
     - doc_id: 文档唯一ID
     - doc_name: 文档名称
     - chunks: 切片列表 (包含 chunk_id, content, vector)
@@ -85,6 +86,7 @@ async def hybrid_search(request: HybridSearchRequest):
     - 优先保留ES结果
 
     **请求体**:
+    - kb_id: 知识库ID，锁定搜索范围
     - query_text: 文本检索关键词
     - query_vector: 向量检索查询向量
     - top_k: 每种检索返回数量
@@ -98,7 +100,7 @@ async def hybrid_search(request: HybridSearchRequest):
 
 
 @router.delete("/documents/{doc_id}", response_model=DeleteResponse, summary="删除文档")
-async def delete_document(doc_id: str):
+async def delete_document(doc_id: str, kb_id: str):
     """
     删除文档接口 - 三库同步删除
 
@@ -110,9 +112,12 @@ async def delete_document(doc_id: str):
 
     **路径参数**:
     - doc_id: 文档ID
+
+    **查询参数**:
+    - kb_id: 知识库ID
     """
     service = get_aggregated_service()
-    result = service.delete_document(doc_id)
+    result = service.delete_document(doc_id=doc_id, kb_id=kb_id)
 
     if result["success"]:
         return DeleteResponse(success=True, message=result["message"])
@@ -147,22 +152,25 @@ async def mysql_bulk_insert(request: MySQLBulkRequest) -> Dict[str, Any]:
 
 
 @router.delete("/mysql/chunks/{doc_id}", summary="MySQL删除文档切片")
-async def mysql_delete_chunks(doc_id: str) -> Dict[str, Any]:
+async def mysql_delete_chunks(doc_id: str, kb_id: str) -> Dict[str, Any]:
     """
-    MySQL原子接口 - 根据文档ID删除切片
+    MySQL原子接口 - 根据文档ID和知识库ID删除切片
 
     **路径参数**:
     - doc_id: 文档ID
+
+    **查询参数**:
+    - kb_id: 知识库ID
     """
     from app.core.mysql_client import get_mysql_client
     client = get_mysql_client()
 
-    success = client.delete_chunks_by_doc(doc_id)
+    success = client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
 
     if success:
-        return {"success": True, "message": f"MySQL chunks for document {doc_id} deleted"}
+        return {"success": True, "message": f"MySQL chunks for document {doc_id} in KB {kb_id} deleted"}
     else:
-        raise HTTPException(status_code=500, detail=f"Failed to delete MySQL chunks for {doc_id}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete MySQL chunks for {doc_id} in KB {kb_id}")
 
 
 # Elasticsearch原子接口
@@ -195,13 +203,15 @@ async def es_search(request: ESSearchRequest) -> Dict[str, Any]:
     ES原子接口 - 纯文本单路检索
 
     **请求体**:
+    - kb_id: 知识库ID（单个或多个，多个用逗号分隔，如 "kb_finance,kb_hr"）
     - query: 检索关键词
     - top_k: 返回数量
     """
     from app.core.es_client import get_es_client
     client = get_es_client()
 
-    results = client.search_text(query_text=request.query, top_k=request.top_k)
+    kb_ids = request.get_kb_ids()
+    results = client.search_text(query_text=request.query, kb_ids=kb_ids, top_k=request.top_k)
 
     return {
         "success": True,
@@ -211,22 +221,25 @@ async def es_search(request: ESSearchRequest) -> Dict[str, Any]:
 
 
 @router.delete("/es/chunks/{doc_id}", summary="ES删除文档切片")
-async def es_delete_chunks(doc_id: str) -> Dict[str, Any]:
+async def es_delete_chunks(doc_id: str, kb_id: str) -> Dict[str, Any]:
     """
-    ES原子接口 - 根据文档ID批量删除
+    ES原子接口 - 根据文档ID和知识库ID批量删除
 
     **路径参数**:
     - doc_id: 文档ID
+
+    **查询参数**:
+    - kb_id: 知识库ID
     """
     from app.core.es_client import get_es_client
     client = get_es_client()
 
-    success = client.delete_chunks_by_doc(doc_id)
+    success = client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
 
     if success:
-        return {"success": True, "message": f"ES chunks for document {doc_id} deleted"}
+        return {"success": True, "message": f"ES chunks for document {doc_id} in KB {kb_id} deleted"}
     else:
-        raise HTTPException(status_code=500, detail=f"Failed to delete ES chunks for {doc_id}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete ES chunks for {doc_id} in KB {kb_id}")
 
 
 # Milvus原子接口
@@ -259,13 +272,15 @@ async def milvus_search(request: MilvusSearchRequest) -> Dict[str, Any]:
     Milvus原子接口 - 纯向量单路检索
 
     **请求体**:
+    - kb_id: 知识库ID（单个或多个，多个用逗号分隔，如 "kb_finance,kb_hr"）
     - vector: 查询向量
     - top_k: 返回数量
     """
     from app.core.milvus_client import get_milvus_client
     client = get_milvus_client()
 
-    results = client.search_vector(query_vector=request.vector, top_k=request.top_k)
+    kb_ids = request.get_kb_ids()
+    results = client.search_vector(query_vector=request.vector, kb_ids=kb_ids, top_k=request.top_k)
 
     return {
         "success": True,
@@ -275,19 +290,22 @@ async def milvus_search(request: MilvusSearchRequest) -> Dict[str, Any]:
 
 
 @router.delete("/milvus/chunks/{doc_id}", summary="Milvus删除文档向量")
-async def milvus_delete_chunks(doc_id: str) -> Dict[str, Any]:
+async def milvus_delete_chunks(doc_id: str, kb_id: str) -> Dict[str, Any]:
     """
-    Milvus原子接口 - 根据文档ID批量删除
+    Milvus原子接口 - 根据文档ID和知识库ID批量删除
 
     **路径参数**:
     - doc_id: 文档ID
+
+    **查询参数**:
+    - kb_id: 知识库ID
     """
     from app.core.milvus_client import get_milvus_client
     client = get_milvus_client()
 
-    success = client.delete_chunks_by_doc(doc_id)
+    success = client.delete_chunks_by_doc(doc_id=doc_id, kb_id=kb_id)
 
     if success:
-        return {"success": True, "message": f"Milvus chunks for document {doc_id} deleted"}
+        return {"success": True, "message": f"Milvus chunks for document {doc_id} in KB {kb_id} deleted"}
     else:
-        raise HTTPException(status_code=500, detail=f"Failed to delete Milvus chunks for {doc_id}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete Milvus chunks for {doc_id} in KB {kb_id}")

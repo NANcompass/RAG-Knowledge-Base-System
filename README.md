@@ -49,26 +49,33 @@ MySQL (极简底座) + ES (文本索引 + doc_name冗余) + Milvus (向量索引
 
 ## ✨ 核心特性
 
-### 1. 极简Schema设计
+### 1. 多知识库逻辑隔离
 
-**MySQL** - 仅3字段：
-- `knowledge_document`: doc_id, doc_name, status
-- `knowledge_chunk`: chunk_id, doc_id, content
+**基于 `kb_id` 字段实现多租户隔离**：
+- 支持多个独立知识库（财务、HR、技术研发等）
+- 物理上共享一套数据库，逻辑上完全隔离
+- 所有操作必须指定 `kb_id`，确保数据不串用
+
+### 2. 极简Schema设计
+
+**MySQL** - 仅4字段：
+- `knowledge_document`: doc_id, **kb_id**, doc_name, status
+- `knowledge_chunk`: chunk_id, **kb_id**, doc_id, content
 
 **Elasticsearch** - 冗余doc_name：
-- chunk_id, doc_id, doc_name, content
+- chunk_id, doc_id, **kb_id**, doc_name, content
 
 **Milvus** - 冗余doc_name：
-- chunk_id, doc_id, doc_name, vector
+- chunk_id, doc_id, **kb_id**, doc_name, vector
 
-### 2. 业务聚合接口
+### 3. 业务聚合接口
 
 - **统一初始化**: 单一 `/api/init` 入口，一次性创建所有数据库对象
-- **批量插入**: `/api/documents/bulk` 三库同步写入，**支持自动覆盖更新**
-- **混合检索**: `/api/search/hybrid` ES+Milvus双路检索，自动去重补全
-- **文档删除**: `/api/documents/{id}` 三库同步删除，事务性保证
+- **批量插入**: `/api/documents/bulk` 三库同步写入，**支持自动覆盖更新**，**必须指定kb_id**
+- **混合检索**: `/api/search/hybrid` ES+Milvus双路检索，自动去重补全，**锁定知识库范围**
+- **文档删除**: `/api/documents/{id}?kb_id=xxx` 三库同步删除，事务性保证
 
-### 3. 智能覆盖更新
+### 4. 智能覆盖更新
 
 **批量插入接口支持Upsert（Update or Insert）**：
 - 文档ID重复时自动删除旧文档并插入新文档
@@ -76,14 +83,15 @@ MySQL (极简底座) + ES (文本索引 + doc_name冗余) + Milvus (向量索引
 - 原子性保证，避免数据不一致
 - 适用于文档内容更新、切片策略变更、向量重新生成等场景
 
-### 4. 检索优化
+### 5. 检索优化
 
 - ES/Milvus冗余 `doc_name`，减少MySQL查询
 - 混合检索自动去重，优先ES结果（含content）
 - 仅Milvus独有结果需从MySQL补全content
 - 支持关键词精确匹配（ES）+ 语义相似匹配（Milvus）
+- **强制kb_id过滤**，确保搜索范围锁定在指定知识库
 
-### 5. 架构优势
+### 6. 架构优势
 
 - **MySQL**: 单一数据源（Single Source of Truth），极简Schema
 - **Elasticsearch**: 专业文本检索，支持中文ik分词
@@ -172,56 +180,6 @@ python run.py
 
 ---
 
-## ⚙️ 配置说明
-
-### 环境变量 (.env)
-
-```bash
-# Application
-APP_NAME=RAG Knowledge Base Service
-APP_VERSION=1.0.0
-APP_PORT=8020
-DEBUG=False
-
-# MySQL Configuration
-MYSQL_HOST=192.168.0.3
-MYSQL_PORT=3306
-MYSQL_USER=root
-MYSQL_PASSWORD=your_password
-MYSQL_DATABASE=rag_knowledge
-
-# Elasticsearch Configuration
-ES_HOST=192.168.0.4
-ES_PORT=9200
-ES_USER=
-ES_PASSWORD=
-ES_INDEX=rag_knowledge
-
-# Milvus Configuration
-MILVUS_HOST=192.168.0.4
-MILVUS_PORT=19530
-MILVUS_COLLECTION=rag_knowledge
-MILVUS_USER=
-MILVUS_PASSWORD=
-
-# Embedding Service (for testing only)
-EMBEDDING_URL=http://192.168.0.4:8011/v1
-EMBEDDING_MODEL=Qwen3-Embedding-8B
-
-# Vector dimension
-VECTOR_DIMENSION=4096
-```
-
-### 配置要点
-
-1. **APP_PORT**: 服务监听端口
-2. **MYSQL_***: MySQL 数据库连接信息
-3. **ES_***: Elasticsearch 连接信息（需ik分词器）
-4. **MILVUS_***: Milvus 连接信息
-5. **VECTOR_DIMENSION**: 向量维度，需与 Embedding 模型匹配
-
----
-
 ## 📁 项目结构
 
 ```
@@ -266,6 +224,7 @@ code_rag_within_group/
 | 字段名 | 类型 | 约束 | 描述 |
 |--------|------|------|------|
 | `doc_id` | `VARCHAR(64)` | PRIMARY KEY | 文档唯一 ID (文件 MD5) |
+| `kb_id` | `VARCHAR(64)` | INDEX | **知识库 ID（多租户隔离）** |
 | `doc_name` | `VARCHAR(255)` | NOT NULL | 文件名称 (用于前端溯源展示) |
 | `status` | `VARCHAR(20)` | NOT NULL | 状态: PENDING, SUCCESS, FAILED |
 
@@ -274,6 +233,7 @@ code_rag_within_group/
 | 字段名 | 类型 | 约束 | 描述 |
 |--------|------|------|------|
 | `chunk_id` | `VARCHAR(64)` | PRIMARY KEY | 切片唯一 ID |
+| `kb_id` | `VARCHAR(64)` | INDEX | **知识库 ID（多租户隔离）** |
 | `doc_id` | `VARCHAR(64)` | INDEX | 关联的文档 ID |
 | `content` | `TEXT` | NOT NULL | 切片的原始文本内容 |
 
@@ -285,6 +245,7 @@ code_rag_within_group/
     "properties": {
       "chunk_id": { "type": "keyword" },
       "doc_id": { "type": "keyword" },
+      "kb_id": { "type": "keyword" },
       "doc_name": { "type": "keyword" },
       "content": {
         "type": "text",
@@ -302,6 +263,7 @@ code_rag_within_group/
 fields = [
     FieldSchema(name="chunk_id", dtype=VARCHAR, max_length=64, is_primary=True),
     FieldSchema(name="doc_id", dtype=VARCHAR, max_length=64),
+    FieldSchema(name="kb_id", dtype=VARCHAR, max_length=64),
     FieldSchema(name="doc_name", dtype=VARCHAR, max_length=255),
     FieldSchema(name="vector", dtype=FLOAT_VECTOR, dim=4096)
 ]
@@ -337,6 +299,7 @@ curl -X POST http://localhost:8020/api/init
 **功能特性**:
 - ✅ 新文档插入
 - ✅ 文档ID重复时自动覆盖更新（Upsert）
+- ✅ **必须指定 kb_id**，数据归属明确
 - ✅ 原子性保证，自动处理三库同步
 
 **请求示例 - 新文档插入**:
@@ -344,6 +307,7 @@ curl -X POST http://localhost:8020/api/init
 curl -X POST http://localhost:8020/api/documents/bulk \
   -H "Content-Type: application/json" \
   -d '{
+    "kb_id": "kb_finance",
     "doc_id": "doc_001",
     "doc_name": "example.txt",
     "chunks": [
@@ -358,10 +322,11 @@ curl -X POST http://localhost:8020/api/documents/bulk \
 
 **请求示例 - 文档更新（自动覆盖）**:
 ```bash
-# 相同doc_id，自动删除旧版本并插入新版本
+# 相同doc_id和kb_id，自动删除旧版本并插入新版本
 curl -X POST http://localhost:8020/api/documents/bulk \
   -H "Content-Type: application/json" \
   -d '{
+    "kb_id": "kb_finance",
     "doc_id": "doc_001",
     "doc_name": "example_v2.txt",
     "chunks": [
@@ -373,15 +338,11 @@ curl -X POST http://localhost:8020/api/documents/bulk \
     ]
   }'
 ```
-        "vector": [0.3, 0.4, ...]
-      }
-    ]
-  }'
-```
 
 **注意事项**:
 - ⚠️ 向量维度必须与`.env`中`VECTOR_DIMENSION`一致
-- ✅ **支持覆盖更新**: 相同`doc_id`会自动删除旧文档并插入新文档
+- ⚠️ **kb_id 必填**：所有数据必须归属于某个知识库
+- ✅ **支持覆盖更新**: 相同`doc_id`+`kb_id`会自动删除旧文档并插入新文档
 - 💡 建议单次批量不超过100个切片
 - ⚠️ **数据不可恢复**: 覆盖更新会完全删除旧数据，请谨慎操作
 
@@ -389,12 +350,31 @@ curl -X POST http://localhost:8020/api/documents/bulk \
 
 ### 3. 混合检索
 
-**请求示例**:
+**功能特性**:
+- ✅ **支持单知识库或多知识库查询**，通过逗号分隔 `kb_id`
+- ✅ ES文本检索 + Milvus向量检索双路并发
+- ✅ 自动去重补全
+
+**请求示例 - 单知识库查询**:
 ```bash
 curl -X POST http://localhost:8020/api/search/hybrid \
   -H "Content-Type: application/json" \
   -d '{
-    "query_text": "测试文本",
+    "kb_id": "kb_finance",
+    "query_text": "报销标准",
+    "query_vector": [0.1, 0.2, ...],
+    "top_k": 10
+  }'
+```
+
+**请求示例 - 多知识库查询**:
+```bash
+# 同时搜索财务和HR知识库
+curl -X POST http://localhost:8020/api/search/hybrid \
+  -H "Content-Type: application/json" \
+  -d '{
+    "kb_id": "kb_finance,kb_hr",
+    "query_text": "报销 工作时间",
     "query_vector": [0.1, 0.2, ...],
     "top_k": 10
   }'
@@ -407,22 +387,29 @@ curl -X POST http://localhost:8020/api/search/hybrid \
     {
       "chunk_id": "doc_001_0",
       "doc_id": "doc_001",
-      "doc_name": "example.txt",
-      "content": "这是一段测试文本",
+      "kb_id": "kb_finance",
+      "doc_name": "财务制度.txt",
+      "content": "差旅报销标准：员工出差可报销交通费、住宿费和餐饮费。",
       "score": 5.3578,
       "score_type": "es_score"
     },
     {
-      "chunk_id": "doc_001_1",
-      "doc_id": "doc_001",
-      "doc_name": "example.txt",
-      "content": "另一段测试文本",
+      "chunk_id": "doc_002_0",
+      "doc_id": "doc_002",
+      "kb_id": "kb_hr",
+      "doc_name": "考勤制度.txt",
+      "content": "工作时间：周一至周五，早9点到晚6点。",
       "score": 0.8885,
       "score_type": "milvus_score"
     }
   ]
 }
 ```
+
+**kb_id 参数说明**:
+- **单个知识库**: `"kb_id": "kb_finance"`
+- **多个知识库**: `"kb_id": "kb_finance,kb_hr,kb_tech"` (逗号分隔)
+- 返回结果中包含 `kb_id` 字段，标识数据来源
 
 **分数说明**:
 - `es_score`: BM25文本相关性分数，越高越相关
@@ -433,7 +420,7 @@ curl -X POST http://localhost:8020/api/search/hybrid \
 ### 4. 删除文档
 
 ```bash
-curl -X DELETE http://localhost:8020/api/documents/doc_001
+curl -X DELETE "http://localhost:8020/api/documents/doc_001?kb_id=kb_finance"
 ```
 
 **响应**:
@@ -449,6 +436,8 @@ curl -X DELETE http://localhost:8020/api/documents/doc_001
 2. 删除MySQL切片
 3. 删除ES切片
 4. 删除Milvus向量
+
+**注意**: 必须指定 `kb_id` 参数，确保只删除指定知识库的数据
 
 ---
 

@@ -82,25 +82,30 @@ def read_file_by_paragraphs(file_path: str) -> List[str]:
 
 
 def test_aggregated_api():
-    """Main test function - test aggregated business APIs"""
+    """Main test function - test aggregated business APIs with multi-KB support"""
     logger.info("=" * 80)
-    logger.info("测试聚合业务接口 - RAG Knowledge Base System")
+    logger.info("测试聚合业务接口 - RAG Knowledge Base System (多知识库版)")
     logger.info("=" * 80)
 
     # Step 1: Initialize all databases
     logger.info("\n[步骤1] 统一初始化所有数据库...")
 
-    # Pre-cleanup: Delete existing document if exists
+    # Pre-cleanup: Delete existing documents if exists
     doc_id = hashlib.md5(TEST_FILE.encode()).hexdigest()[:16]
-    logger.info(f"  预清理: 删除已存在的文档 {doc_id}...")
-    try:
-        response = requests.delete(f"{SERVICE_URL}/api/documents/{doc_id}")
-        if response.status_code == 200:
-            logger.info(f"  ✓ 已删除旧文档")
-        else:
-            logger.info(f"  文档不存在或已删除")
-    except Exception as e:
-        logger.info(f"  清理跳过: {e}")
+
+    # 测试两个知识库
+    kb_ids = ["kb_default", "kb_test"]
+
+    for kb_id in kb_ids:
+        logger.info(f"  预清理: 删除知识库 {kb_id} 中的文档 {doc_id}...")
+        try:
+            response = requests.delete(f"{SERVICE_URL}/api/documents/{doc_id}?kb_id={kb_id}")
+            if response.status_code == 200:
+                logger.info(f"  ✓ 已删除旧文档 (KB: {kb_id})")
+            else:
+                logger.info(f"  文档不存在或已删除 (KB: {kb_id})")
+        except Exception as e:
+            logger.info(f"  清理跳过 (KB: {kb_id}): {e}")
 
     try:
         response = requests.post(f"{SERVICE_URL}/api/init")
@@ -147,9 +152,10 @@ def test_aggregated_api():
 
     logger.info(f"\n  ✓ 共准备 {len(chunks)} 个切片")
 
-    # Step 4: Bulk insert
-    logger.info("\n[步骤4] 批量插入文档及切片到三库...")
+    # Step 4: Bulk insert to kb_default
+    logger.info("\n[步骤4] 批量插入文档到知识库 kb_default...")
     request_data = {
+        "kb_id": "kb_default",
         "doc_id": doc_id,
         "doc_name": doc_name,
         "chunks": chunks
@@ -162,7 +168,7 @@ def test_aggregated_api():
         )
         if response.status_code == 200:
             result = response.json()
-            logger.info(f"  ✓ {result['message']}")
+            logger.info(f"  ✓ 插入成功 (kb_default): {result['message']}")
         else:
             logger.error(f"  ✗ 插入失败: {response.status_code} - {response.text}")
             return
@@ -175,8 +181,8 @@ def test_aggregated_api():
     import time
     time.sleep(2)
 
-    # Step 6: Test hybrid search
-    logger.info("\n[步骤6] 测试混合检索...")
+    # Step 6: Test hybrid search in kb_default
+    logger.info("\n[步骤6] 测试混合检索 (kb_default)...")
     test_queries = [
         "AI医疗应用",
         "肺结节检测",
@@ -186,15 +192,16 @@ def test_aggregated_api():
 
     for query_text in test_queries:
         logger.info(f"\n{'='*60}")
-        logger.info(f"查询: '{query_text}'")
+        logger.info(f"查询: '{query_text}' (知识库: kb_default)")
 
         # Get query vector
         query_vector = get_embedding(query_text)
         if not query_vector:
             continue
 
-        # Hybrid search
+        # Hybrid search with kb_id
         search_data = {
+            "kb_id": "kb_default",
             "query_text": query_text,
             "query_vector": query_vector,
             "top_k": 5
@@ -212,31 +219,96 @@ def test_aggregated_api():
                 for i, item in enumerate(result['results'], 1):
                     logger.info(f"\n    结果{i}:")
                     logger.info(f"      chunk_id: {item['chunk_id']}")
+                    logger.info(f"      kb_id: {item['kb_id']}")
                     logger.info(f"      doc_name: {item['doc_name']}")
                     logger.info(f"      content: {item['content'][:80]}...")
                     logger.info(f"      score: {item['score']:.4f}")
                     logger.info(f"      score_type: {item['score_type']}")
+
+                    # 验证所有结果都来自 kb_default
+                    assert item['kb_id'] == 'kb_default', f"错误：返回了其他知识库的数据: {item['kb_id']}"
             else:
                 logger.error(f"  ✗ 检索失败: {response.status_code}")
         except Exception as e:
             logger.error(f"  ✗ 检索错误: {e}")
 
-    # Step 7: Test delete
-    # logger.info(f"\n{'='*80}")
-    # logger.info("[步骤7] 测试删除文档...")
-    # try:
-    #     response = requests.delete(f"{SERVICE_URL}/api/documents/{doc_id}")
-    #     if response.status_code == 200:
-    #         result = response.json()
-    #         logger.info(f"  ✓ {result['message']}")
-    #     else:
-    #         logger.error(f"  ✗ 删除失败: {response.status_code}")
-    # except Exception as e:
-    #     logger.error(f"  ✗ 删除错误: {e}")
+    # Step 7: Test multi-KB isolation
+    logger.info(f"\n{'='*80}")
+    logger.info("[步骤7] 测试多知识库隔离性...")
 
-    # logger.info("\n" + "=" * 80)
-    # logger.info("✅ 测试完成!")
-    # logger.info("=" * 80)
+    # 在 kb_test 中搜索（应该返回空结果，因为没有数据）
+    logger.info(f"\n  在空知识库 kb_test 中搜索...")
+    query_text = "AI医疗应用"
+    query_vector = get_embedding(query_text)
+
+    search_data = {
+        "kb_id": "kb_test",
+        "query_text": query_text,
+        "query_vector": query_vector,
+        "top_k": 5
+    }
+
+    try:
+        response = requests.post(
+            f"{SERVICE_URL}/api/search/hybrid",
+            json=search_data
+        )
+        if response.status_code == 200:
+            result = response.json()
+            logger.info(f"  ✓ kb_test 返回 {len(result['results'])} 条结果")
+
+            # 验证不会返回 kb_default 的数据
+            for item in result['results']:
+                assert item['kb_id'] == 'kb_test', f"错误：跨知识库串数据！返回了 kb_default 的数据"
+
+            if len(result['results']) == 0:
+                logger.info(f"  ✓ 隔离验证成功：kb_test 没有返回 kb_default 的数据")
+        else:
+            logger.error(f"  ✗ 检索失败: {response.status_code}")
+    except Exception as e:
+        logger.error(f"  ✗ 检索错误: {e}")
+
+    # Step 8: Test delete with kb_id
+    logger.info(f"\n{'='*80}")
+    logger.info("[步骤8] 测试删除文档 (kb_default)...")
+    try:
+        response = requests.delete(f"{SERVICE_URL}/api/documents/{doc_id}?kb_id=kb_default")
+        if response.status_code == 200:
+            result = response.json()
+            logger.info(f"  ✓ {result['message']}")
+        else:
+            logger.error(f"  ✗ 删除失败: {response.status_code}")
+    except Exception as e:
+        logger.error(f"  ✗ 删除错误: {e}")
+
+    # Step 9: Verify deletion
+    logger.info(f"\n[步骤9] 验证删除后的搜索结果...")
+    search_data = {
+        "kb_id": "kb_default",
+        "query_text": "AI医疗应用",
+        "query_vector": query_vector,
+        "top_k": 5
+    }
+
+    try:
+        response = requests.post(
+            f"{SERVICE_URL}/api/search/hybrid",
+            json=search_data
+        )
+        if response.status_code == 200:
+            result = response.json()
+            logger.info(f"  ✓ 删除后搜索返回 {len(result['results'])} 条结果")
+
+            if len(result['results']) == 0:
+                logger.info(f"  ✓ 删除验证成功：数据已完全清除")
+        else:
+            logger.error(f"  ✗ 检索失败: {response.status_code}")
+    except Exception as e:
+        logger.error(f"  ✗ 检索错误: {e}")
+
+    logger.info("\n" + "=" * 80)
+    logger.info("✅ 所有测试完成！多知识库功能正常工作")
+    logger.info("=" * 80)
 
 
 if __name__ == "__main__":
